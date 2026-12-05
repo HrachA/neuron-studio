@@ -6,8 +6,6 @@ const stageList = $("stages");
 const exampleSelect = $("example");
 const layerControls = $("layer-controls");
 const matrices = $("matrices");
-const previous = $("previous");
-const next = $("next");
 const state = { model: "", stage: 0, input: null, channel: 0, time: 0, token: 0, row: 0, col: 0 };
 
 function element(tag, className, text) {
@@ -27,6 +25,30 @@ function icon(name) {
 const architectureButtons = new Map();
 let stageButtons = [];
 let layerPlayback = null;
+let networkPlayback = null;
+
+function mountNetworkPlayback(architecture) {
+  networkPlayback?.stop();
+  const layers = architecture.layers;
+  networkPlayback = createPlayback({
+    count: layers.length,
+    unit: "layer",
+    initial: state.stage,
+    startAtBeginning: true,
+    delay: 2300,
+    labels: {
+      play: "Play network", pause: "Pause network", resume: "Resume network",
+      replay: "Replay network", reset: "Reset network"
+    },
+    describe: index => "Layer " + (index + 1) + " of " + layers.length + " · " + layers[index].name,
+    onInteract: () => layerPlayback?.pause(),
+    onFrame(index) {
+      showStage(index);
+      announce("Layer " + (index + 1) + " of " + layers.length + ". " + layers[index].name + ".");
+    }
+  });
+  $("network-playback").replaceChildren(networkPlayback.node);
+}
 
 function setArchitecture(key) {
   if (state.model === key) return;
@@ -43,7 +65,7 @@ function setArchitecture(key) {
     const figure = element("span", "stage-figure");
     figure.setAttribute("aria-hidden", "true");
     button.append(figure, element("span", "stage-label", name), element("span", "stage-shape"));
-    button.addEventListener("click", () => setStage(index));
+    button.addEventListener("click", () => networkPlayback.select(index));
     return button;
   });
   stageList.replaceChildren(...stageButtons.map(button => {
@@ -51,6 +73,7 @@ function setArchitecture(key) {
     item.append(button);
     return item;
   }));
+  mountNetworkPlayback(architecture);
   render();
   announce(architecture.name + ". " + architecture.layers[state.stage].name + " selected.");
 }
@@ -64,13 +87,12 @@ function loadExample(index) {
   }
 }
 
-function setStage(index) {
+function showStage(index) {
   if (state.stage === index) return;
   state.stage = index;
   state.row = 0;
   state.col = 0;
   render();
-  announce(StudioModels[state.model].layers[index].name + " selected.");
 }
 
 function announce(text) {
@@ -94,6 +116,7 @@ function mountWindowScan(detail) {
     count,
     unit: "cell",
     delay: kind === "pooling" ? 1250 : 850,
+    onInteract: () => networkPlayback?.pause(),
     describe: position => "Cell " + (position + 1) + " of " + count + " · row " +
       (Math.floor(position / cols) + 1) + ", column " + (position % cols + 1),
     onFrame(position) {
@@ -163,6 +186,7 @@ function makeMatrix(block) {
         tile.setAttribute("aria-label", "Pixel " + (row + 1) + ", " + (col + 1) + ": " + text);
         tile.setAttribute("aria-pressed", value === 1);
         tile.addEventListener("click", () => {
+          networkPlayback?.pause();
           state.input[row][col] = 1 - value;
           exampleSelect.value = "";
           render();
@@ -199,6 +223,7 @@ function renderControls({ controls, traceCursor }) {
     select.replaceChildren(...options.map((option, i) => new Option(option, i)));
     select.value = state[name];
     select.addEventListener("change", () => {
+      networkPlayback?.pause();
       const index = Number(select.value);
       if (name === traceCursor && layerPlayback) return layerPlayback.select(index);
       state[name] = index;
@@ -241,6 +266,7 @@ function mountTrace(detail, lesson, content) {
   layerPlayback = createPlayback({
     count: frames.length,
     initial: cursor ? state[cursor] : 0,
+    onInteract: () => networkPlayback?.pause(),
     onFrame(index) {
       const { title, description, blocks } = frames[index];
       const card = element("div", "trace-frame");
@@ -296,10 +322,9 @@ function render() {
   stageButtons.forEach((button, index) => {
     if (index === state.stage) button.setAttribute("aria-current", "step");
     else button.removeAttribute("aria-current");
+    button.parentElement.toggleAttribute("data-passed", index < state.stage);
+    button.parentElement.toggleAttribute("data-handoff", index === state.stage - 1);
   });
-  $("step-count").textContent = "Layer " + (state.stage + 1) + " of " + stageButtons.length;
-  previous.disabled = state.stage === 0;
-  next.disabled = state.stage === stageButtons.length - 1;
 }
 
 for (const [key, { short, category, icon: symbol }] of Object.entries(StudioModels)) {
@@ -316,15 +341,9 @@ for (const [key, { short, category, icon: symbol }] of Object.entries(StudioMode
 exampleSelect.addEventListener("change", () => {
   if (exampleSelect.value === "") return;
   loadExample(Number(exampleSelect.value));
+  mountNetworkPlayback(StudioModels[state.model]);
   render();
   announce(exampleSelect.selectedOptions[0].textContent + " loaded.");
 });
-previous.addEventListener("click", () => {
-  setStage(state.stage - 1);
-  (previous.disabled ? stageButtons[0] : previous).focus({ preventScroll: true });
-});
-next.addEventListener("click", () => {
-  setStage(state.stage + 1);
-  (next.disabled ? stageButtons.at(-1) : next).focus({ preventScroll: true });
-});
+$("inspection").addEventListener("focusin", () => networkPlayback?.pause());
 setArchitecture("cnn");

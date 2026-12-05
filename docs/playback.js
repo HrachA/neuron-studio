@@ -1,23 +1,31 @@
 "use strict";
 
-function createPlayback({ count, unit = "step", delay = 1250, initial = 0, describe, onFrame, announceFrame }) {
+function createPlayback({
+  count, unit = "step", delay = 1250, initial = 0, startAtBeginning = false,
+  labels, describe, onInteract, onFrame, announceFrame
+}) {
   const node = element("div", "scan-toolbar");
   const play = element("button", "step-button step-primary");
   const back = element("button", "step-button", "Previous " + unit);
   const next = element("button", "step-button", "Next " + unit);
-  const reset = element("button", "step-button", "Reset");
+  const reset = element("button", "step-button", labels?.reset ?? "Reset");
   const progress = element("p", "scan-progress");
   for (const button of [play, back, next, reset]) button.type = "button";
   node.append(play, back, next, reset, progress);
 
   let position = initial;
   let timer = null;
+  let started = false;
   const last = count - 1;
-  const scan = unit === "cell";
+  const names = labels ?? (unit === "cell" ?
+    { play: "Play scan", pause: "Pause scan", replay: "Replay scan" } :
+    { play: "Play", pause: "Pause", replay: "Replay" });
 
   function updateControls() {
-    play.textContent = timer !== null ? (scan ? "Pause scan" : "Pause") :
-      position === last ? (scan ? "Replay scan" : "Replay") : (scan ? "Play scan" : "Play");
+    const waitingForFirstPlay = startAtBeginning && !started;
+    play.textContent = timer !== null ? names.pause :
+      position === last && !waitingForFirstPlay ? names.replay :
+        position > 0 && started && names.resume ? names.resume : names.play;
     play.setAttribute("aria-disabled", last === 0);
     back.setAttribute("aria-disabled", position === 0);
     next.setAttribute("aria-disabled", position === last);
@@ -31,6 +39,12 @@ function createPlayback({ count, unit = "step", delay = 1250, initial = 0, descr
     timer = null;
   }
 
+  function pause() {
+    if (timer === null) return;
+    stop();
+    updateControls();
+  }
+
   function show() {
     updateControls();
     onFrame(position);
@@ -38,6 +52,7 @@ function createPlayback({ count, unit = "step", delay = 1250, initial = 0, descr
 
   function select(index) {
     if (index < 0 || index > last) return;
+    onInteract?.();
     stop();
     position = index;
     show();
@@ -46,19 +61,20 @@ function createPlayback({ count, unit = "step", delay = 1250, initial = 0, descr
 
   play.addEventListener("click", () => {
     if (last === 0) return;
+    onInteract?.();
     if (timer !== null) {
-      stop();
-      updateControls();
+      pause();
       return;
     }
-    const replay = position === last;
-    if (replay) position = 0;
+    const fromBeginning = position === last || (startAtBeginning && !started);
+    if (fromBeginning) position = 0;
+    started = true;
     timer = setInterval(() => {
       position++;
       if (position === last) stop();
       show();
     }, delay);
-    if (replay) show();
+    if (fromBeginning) show();
     else updateControls();
   });
   back.addEventListener("click", () => select(position - 1));
@@ -67,5 +83,5 @@ function createPlayback({ count, unit = "step", delay = 1250, initial = 0, descr
     if (position !== 0 || timer !== null) select(0);
   });
   updateControls();
-  return { node, show, stop, select };
+  return { node, show, stop, pause, select };
 }

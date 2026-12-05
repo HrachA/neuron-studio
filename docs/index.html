@@ -52,9 +52,10 @@
         </header>
         <section class="flow" aria-labelledby="flow-title">
           <h3 id="flow-title">Network overview</h3>
+          <div id="network-playback" class="network-playback" role="group" aria-label="Network playback"></div>
           <ol id="stages" class="stages"></ol>
         </section>
-        <div class="inspection">
+        <div class="inspection" id="inspection">
           <section id="values" class="values" aria-labelledby="values-title">
             <header class="values-header"><h3 id="values-title">Layer values</h3><div id="layer-controls" class="layer-controls"></div></header>
             <div id="matrices"></div>
@@ -69,7 +70,6 @@
             <a id="reference" class="reference" target="_blank" rel="noopener noreferrer"></a>
           </aside>
         </div>
-        <footer class="lab-footer"><p id="step-count"></p><div><button class="step-button" id="previous" type="button">Previous layer</button><button class="step-button step-primary" id="next" type="button">Next layer</button></div></footer>
         <p id="announcement" class="visually-hidden" role="status"></p>
       </section>
     </div>

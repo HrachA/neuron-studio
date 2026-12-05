@@ -7,7 +7,10 @@
   <meta name="description" content="Explore how neural networks transform data, one layer at a time.">
   <title>Neuron Studio · Neural network explorer</title>
   <link rel="stylesheet" href="studio.css">
+  <link rel="stylesheet" href="diagrams.css">
   <script defer src="architectures.js"></script>
+  <script defer src="diagrams.js"></script>
+  <script defer src="convolution.js"></script>
   <script defer src="studio.js"></script>
 </head>
 <body>
@@ -47,7 +50,7 @@
           <label class="example-label" for="example">Example input<select id="example"></select></label>
         </header>
         <section class="flow" aria-labelledby="flow-title">
-          <h3 id="flow-title">Network flow</h3>
+          <h3 id="flow-title">Network overview</h3>
           <ol id="stages" class="stages"></ol>
         </section>
         <div class="inspection">

@@ -26,6 +26,8 @@ function icon(name) {
 
 const architectureButtons = new Map();
 let stageButtons = [];
+let scanView = null;
+let scanTimer = null;
 
 function setArchitecture(key) {
   if (state.model === key) return;
@@ -36,10 +38,12 @@ function setArchitecture(key) {
   $("network-description").textContent = architecture.description;
   exampleSelect.replaceChildren(...architecture.examples.map(({ label }, i) => new Option(label, i)));
   for (const [id, button] of architectureButtons) button.setAttribute("aria-pressed", id === key);
-  stageButtons = architecture.layers.map(({ name, icon: symbol }, index) => {
+  stageButtons = architecture.layers.map(({ name }, index) => {
     const button = element("button", "stage-button");
     button.type = "button";
-    button.append(icon(symbol), element("span", "stage-label", name));
+    const figure = element("span", "stage-figure");
+    figure.setAttribute("aria-hidden", "true");
+    button.append(figure, element("span", "stage-label", name), element("span", "stage-shape"));
     button.addEventListener("click", () => setStage(index));
     return button;
   });
@@ -53,19 +57,21 @@ function setArchitecture(key) {
 }
 
 function loadExample(index) {
+  stopScan();
   state.input = structuredClone(StudioModels[state.model].examples[index].data);
   state.time = state.model === "rnn" ? state.input.length - 1 : 0;
   if (state.model === "cnn") {
-    state.row = state.stage === 1 ? 1 : 0;
-    state.col = state.row;
+    state.row = 0;
+    state.col = 0;
   }
 }
 
 function setStage(index) {
   if (state.stage === index) return;
+  stopScan();
   state.stage = index;
-  state.row = state.model === "cnn" && index === 1 ? 1 : 0;
-  state.col = state.row;
+  state.row = 0;
+  state.col = 0;
   render();
   announce(StudioModels[state.model].layers[index].name + " selected.");
 }
@@ -80,6 +86,55 @@ function formatValue(value, percent) {
   if (scaled > 0 && scaled < 0.1) return "<0.1%";
   if (scaled < 100 && scaled > 99.9) return ">99.9%";
   return Number(scaled.toFixed(1)) + "%";
+}
+
+function stopScan() {
+  clearInterval(scanTimer);
+  scanTimer = null;
+}
+
+function renderScanFrame() {
+  const detail = StudioModels.cnn.forward(state.input, state)[1];
+  scanView.update(detail.scan, state.row, state.col, scanTimer !== null);
+  $("layer-calculation").textContent = detail.math;
+  return detail.scan.response;
+}
+
+function focusScanCell(row, col) {
+  stopScan();
+  state.row = row;
+  state.col = col;
+  const value = renderScanFrame();
+  announce("Output cell " + (row + 1) + ", " + (col + 1) + ". Value " + formatValue(value) + ".");
+}
+
+function scanAt(index) {
+  return [Math.floor(index / scanView.columns), index % scanView.columns];
+}
+
+function scanPosition() {
+  return state.row * scanView.columns + state.col;
+}
+
+function stepScan(delta) {
+  const index = scanPosition() + delta;
+  if (index >= 0 && index < scanView.cellCount) focusScanCell(...scanAt(index));
+}
+
+function playScan() {
+  if (scanTimer !== null) {
+    stopScan();
+  } else {
+    const last = scanView.cellCount - 1;
+    if (scanPosition() === last) [state.row, state.col] = [0, 0];
+    scanTimer = setInterval(() => {
+      const index = scanPosition() + 1;
+      [state.row, state.col] = scanAt(index);
+      if (index === last) stopScan();
+      renderScanFrame();
+    }, 780);
+  }
+  renderScanFrame();
 }
 
 function makeMatrix(block) {
@@ -171,6 +226,11 @@ function renderControls(controls) {
     select.value = state[name];
     select.addEventListener("change", () => {
       state[name] = Number(select.value);
+      if (scanView) {
+        stopScan();
+        state.row = 0;
+        state.col = 0;
+      }
       render();
     });
     wrapper.append(select);
@@ -179,22 +239,23 @@ function renderControls(controls) {
   if (focused?.startsWith("control-")) $(focused)?.focus({ preventScroll: true });
 }
 
-function render() {
-  const architecture = StudioModels[state.model];
-  const detail = architecture.forward(state.input, state)[state.stage];
-  const lesson = architecture.layers[state.stage];
+function renderValues(detail, lesson) {
+  if (detail.scan) {
+    if (!scanView) {
+      scanView = createConvolutionScan(detail.scan, { play: playScan, step: stepScan, select: focusScanCell });
+      matrices.replaceChildren(scanView.node);
+    }
+    scanView.update(detail.scan, state.row, state.col, scanTimer !== null);
+    return;
+  }
+  scanView = null;
+
   const data = element("div", "data");
   const input = renderGroup("Input", detail.input, "Start of the network.");
   const output = renderGroup("Output", detail.output);
-  const convolution = state.model === "cnn" && state.stage === 1;
-  const weights = renderGroup(convolution ? "Weights" : "Weights and parameters", detail.weights, "This layer has no learned weights.");
-  if (convolution) {
-    data.classList.add("convolution-data");
-    data.append(input, weights, output);
-  } else {
-    weights.classList.add("parameters");
-    data.append(input, output);
-  }
+  const weights = renderGroup("Weights and parameters", detail.weights, "This layer has no learned weights.");
+  data.append(input, output);
+  weights.classList.add("parameters");
   if (state.model === "cnn" && state.stage === 0 && !exampleSelect.querySelector('option[value=""]')) {
     const custom = new Option("Custom image", "");
     custom.disabled = true;
@@ -203,7 +264,22 @@ function render() {
   const interactive = detail.output.find(block => block.cells);
   const hint = interactive && element("p", "value-hint", interactive.cells === "pixel" ?
     "Select a pixel to switch between dark and bright." : "Select an output cell to trace the input that produced it.");
-  matrices.replaceChildren(...(hint ? [hint] : []), data, ...(convolution ? [] : [weights]));
+  const diagram = StudioDiagrams.component(detail, state, lesson.name, time => {
+    state.time = time;
+    render();
+    matrices.querySelector('[data-time="' + time + '"]').focus({ preventScroll: true });
+    announce("Time step " + (time + 1) + " selected.");
+  });
+  matrices.replaceChildren(diagram, ...(hint ? [hint] : []), data, weights);
+}
+
+function render() {
+  const architecture = StudioModels[state.model];
+  const stages = architecture.forward(state.input, state);
+  const detail = stages[state.stage];
+  const lesson = architecture.layers[state.stage];
+  renderValues(detail, lesson);
+  StudioDiagrams.updateOverview(stageButtons, stages, state.model);
   renderControls(detail.controls);
   $("values-title").textContent = lesson.name + " values";
   $("layer-title").textContent = lesson.name;

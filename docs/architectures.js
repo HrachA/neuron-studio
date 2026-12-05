@@ -14,7 +14,7 @@ const StudioModels = (() => {
   };
   const matrix = (label, values, options = {}) => ({ label, values, ...options });
   const vector = (label, values, options = {}) => matrix(label, [values], options);
-  const layer = (name, icon, description, why, reference) => ({ name, icon, description, why, reference });
+  const layer = (name, description, why, reference) => ({ name, description, why, reference });
   const view = (input, output, math, weights = [], controls = []) => ({ input, output, math, weights, controls });
   const control = (name, label, options) => ({ name, label, options });
   const coordinate = (row, col) => "(" + (row + 1) + ", " + (col + 1) + ")";
@@ -69,11 +69,12 @@ const StudioModels = (() => {
     const filters = [control("channel", "Feature map", kernelLabels)];
     const featureInput = matrix(name + " responses", convolved[channel], { scale: 3 });
     const featureOutput = matrix(name + " activations", activated[channel], { scale: 3 });
-    const pooledMap = matrix(name + " pooled", pooled[channel], { scale: 3 });
     const point = (label, values, r = row, c = col) =>
       matrix(label, values, { scale: 3, cells: "inspect", region: [r, c, 1] });
     const location = coordinate(row, col);
-    const patchValues = patch(input, row, col, 3).flat();
+    const pixelPatch = patch(input, row, col, 3);
+    const products = pixelPatch.map((values, y) => values.map((pixel, x) => pixel * kernel[y][x]));
+    const response = convolved[channel][row][col];
     const poolRow = Math.min(row, 1);
     const poolCol = Math.min(col, 1);
     const poolValues = patch(activated[channel], poolRow * 2, poolCol * 2, 2).flat();
@@ -81,12 +82,12 @@ const StudioModels = (() => {
     const flat = vector("Features", flattened, { columns: featureNames, scale: 3 });
     const scores = vector("Class scores", logits, { columns: cnnClasses });
 
-    return [
+    const stages = [
       view([], [matrix("Grayscale pixels", input, { scale: 1, cells: "pixel" })],
         "Each pixel is 0 (dark) or 1 (bright). Click a pixel to change it, then inspect a later layer."),
       view([matrix("Grayscale pixels", input, { scale: 1, region: [row, col, 3] })],
         [point(name + " response", convolved[channel])],
-        "Output cell " + location + "\n" + equation(patchValues.map((value, i) => product(value, kernel.flat()[i])), convolved[channel][row][col]),
+        "Output cell " + location + "\n" + equation(pixelPatch.flat().map((value, i) => product(value, kernel.flat()[i])), response),
         [matrix(name + " kernel", kernel, { scale: 1 })], filters),
       view([{ ...featureInput, region: [row, col, 1] }], [point(name + " activation", activated[channel])],
         "Output cell " + location + "\nmax(0, " + number(convolved[channel][row][col]) + ") = " +
@@ -104,6 +105,11 @@ const StudioModels = (() => {
         (Math.abs(probabilities[0] - probabilities[1]) < 1e-8 ? "Both classes are equally likely in this example." :
           "Highest probability · " + cnnClasses[probabilities[0] > probabilities[1] ? 0 : 1]))
     ];
+    stages[1].scan = { image: input, kernel, products, output: convolved[channel], response };
+    for (const [index, maps] of [[1, convolved], [2, activated], [3, pooled]]) {
+      stages[index].overview = maps.map(values => matrix("", values, { scale: 3 }));
+    }
+    return stages;
   }
 
   function mlp(input) {
@@ -244,13 +250,13 @@ const StudioModels = (() => {
         { label: "Blank image", data: image(() => false) }
       ],
       layers: [
-        layer("Input", "grid", "The input is a 6 × 6 grayscale image. Each cell represents one pixel.", "The grid keeps neighboring pixels together so the network can look for local patterns."),
-        layer("Convolution", "kernel", "Slide a 3 × 3 filter across the image. At each position, multiply the pixel values by their matching filter weights and add the nine products.", "Shared weights let the same filter detect an edge anywhere in the image. Each filter produces its own feature map.", references.convolution),
-        layer("ReLU", "activation", "ReLU keeps positive responses and turns negative responses into zero.", "Nonlinearity lets later layers combine simpler features into more complex patterns."),
-        layer("Max pooling", "pool", "Take the largest value in each 2 × 2 window. A stride of 2 moves the window two cells at a time.", "Pooling makes the map smaller while retaining the strongest local response. Small shifts of a feature can still produce the same pooled value.", references.pooling),
-        layer("Flatten", "vector", "Read each 2 × 2 feature map in row order and join the values into one vector.", "The dense classifier in this example expects a list of features, so each pooled position gets its own entry."),
-        layer("Dense", "dense", "Multiply the eight features by a class-specific set of weights and add a bias to get each raw class score, or logit.", "A classifier can weigh evidence from several filters and positions at once."),
-        layer("Softmax", "output", "Convert the two logits to positive values that add up to one.", "The class scores become comparable probabilities within this toy model, including a tie when the evidence is equal.")
+        layer("Input", "The input is a 6 × 6 grayscale image. Each cell represents one pixel.", "The grid keeps neighboring pixels together so the network can look for local patterns."),
+        layer("Convolution", "Slide a 3 × 3 filter across the image. At each position, multiply the pixel values by their matching filter weights and add the nine products.", "Shared weights let the same filter detect an edge anywhere in the image. Each filter produces its own feature map.", references.convolution),
+        layer("ReLU", "ReLU keeps positive responses and turns negative responses into zero.", "Nonlinearity lets later layers combine simpler features into more complex patterns."),
+        layer("Max pooling", "Take the largest value in each 2 × 2 window. A stride of 2 moves the window two cells at a time.", "Pooling makes the map smaller while retaining the strongest local response. Small shifts of a feature can still produce the same pooled value.", references.pooling),
+        layer("Flatten", "Read each 2 × 2 feature map in row order and join the values into one vector.", "The dense classifier in this example expects a list of features, so each pooled position gets its own entry."),
+        layer("Dense", "Multiply the eight features by a class-specific set of weights and add a bias to get each raw class score, or logit.", "A classifier can weigh evidence from several filters and positions at once."),
+        layer("Softmax", "Convert the two logits to positive values that add up to one.", "The class scores become comparable probabilities within this toy model, including a tie when the evidence is equal.")
       ],
       forward: cnn
     },
@@ -260,11 +266,11 @@ const StudioModels = (() => {
       initial: 1,
       examples: [[1, 0], [0, 1], [0, 0], [1, 1]].map(data => ({ label: "x₁ = " + data[0] + ", x₂ = " + data[1], data })),
       layers: [
-        layer("Input", "vector", "Two binary features describe one example.", "The XOR rule combines two inputs. The individual values alone cannot determine the answer."),
-        layer("Hidden dense", "dense", "Each hidden neuron combines both input features with its own weights and bias.", "A bias can move the point at which a neuron starts responding to its inputs."),
-        layer("ReLU", "activation", "Apply max(0, x) to each hidden score.", "The nonlinear activation allows this network to represent XOR, whose positive cases cannot be separated by one straight line."),
-        layer("Output dense", "dense", "Combine the two hidden activations into a single logit.", "The negative second weight cancels the positive response when both input bits are on."),
-        layer("Sigmoid", "output", "Map the logit to a value between 0 and 1.", "A threshold of 0.5 converts the probability into the predicted binary label.")
+        layer("Input", "Two binary features describe one example.", "The XOR rule combines two inputs. The individual values alone cannot determine the answer."),
+        layer("Hidden dense", "Each hidden neuron combines both input features with its own weights and bias.", "A bias can move the point at which a neuron starts responding to its inputs."),
+        layer("ReLU", "Apply max(0, x) to each hidden score.", "The nonlinear activation allows this network to represent XOR, whose positive cases cannot be separated by one straight line."),
+        layer("Output dense", "Combine the two hidden activations into a single logit.", "The negative second weight cancels the positive response when both input bits are on."),
+        layer("Sigmoid", "Map the logit to a value between 0 and 1.", "A threshold of 0.5 converts the probability into the predicted binary label.")
       ],
       forward: mlp
     },
@@ -275,10 +281,10 @@ const StudioModels = (() => {
       examples: [["good", "good", "bad"], ["bad", "bad", "good"], ["good", "neutral", "bad"], ["bad", "neutral", "good"]]
         .map(data => ({ label: data.join(" · "), data })),
       layers: [
-        layer("Sequence input", "vector", "The network reads the words in order. A small lookup encodes each word as a single number.", "Changing the order can change the final state, even when the same words are present."),
-        layer("Recurrent cell", "loop", "At each step, mix the current input with the previous hidden state and apply tanh. The initial hidden state is zero.", "The network can use information from earlier steps. It reuses the same weights at every position.", references.recurrent),
-        layer("Readout", "dense", "Use the final hidden state to calculate one score for the sequence.", "For a sequence-level prediction, the readout needs a representation that summarizes the input seen so far."),
-        layer("Sigmoid", "output", "Turn the logit into a positive-sentiment probability.", "Both outcomes can be shown on one scale. The example uses a hand-built state and carries recent words more strongly.")
+        layer("Sequence input", "The network reads the words in order. A small lookup encodes each word as a single number.", "Changing the order can change the final state, even when the same words are present."),
+        layer("Recurrent cell", "At each step, mix the current input with the previous hidden state and apply tanh. The initial hidden state is zero.", "The network can use information from earlier steps. It reuses the same weights at every position.", references.recurrent),
+        layer("Readout", "Use the final hidden state to calculate one score for the sequence.", "For a sequence-level prediction, the readout needs a representation that summarizes the input seen so far."),
+        layer("Sigmoid", "Turn the logit into a positive-sentiment probability.", "Both outcomes can be shown on one scale. The example uses a hand-built state and carries recent words more strongly.")
       ],
       forward: rnn
     },
@@ -289,14 +295,14 @@ const StudioModels = (() => {
       examples: [["red", "apple", "grows"], ["blue", "sky", "glows"], ["apple", "grows", "red"]]
         .map(data => ({ label: data.join(" "), data })),
       layers: [
-        layer("Embedding", "grid", "Look up a three-dimensional vector for each token in an embedding table. The values are fixed in this demo.", "The network needs numbers it can transform and compare."),
-        layer("Position", "vector", "Add a small position vector to each token embedding.", "Position changes the representation of a token when it moves within the sequence."),
-        layer("Q, K, V", "dense", "Three weight matrices project the inputs into queries, keys, and values. Queries look for information, keys describe what can be matched, and values carry content.", "Separate projections let the model use different features for matching and for the information it will combine."),
-        layer("Attention", "attention", "Compare each query with every key using a scaled dot product. Softmax turns the scores into weights for that query.", "Each token can distribute its attention across other tokens and itself according to the input.", references.transformer),
-        layer("Weighted sum", "pool", "Use the attention weights to blend the value vectors. This single-head demo uses an identity output projection.", "Each token can incorporate information from elsewhere in the sequence."),
-        layer("Add & norm", "activation", "Add the attention output to its input, then normalize across the dimensions of each token.", "A residual connection keeps a direct path for the input. Layer normalization stabilizes the scale of each token's activations."),
-        layer("Feed-forward", "dense", "Apply the same two dense projections and a ReLU to each token separately.", "Attention mixes tokens. The feed-forward block transforms the features inside each token."),
-        layer("Encoder output", "output", "Add the feed-forward result to its input and normalize again.", "The output vectors contain context from attention and can feed another encoder block or a task-specific model.")
+        layer("Embedding", "Look up a three-dimensional vector for each token in an embedding table. The values are fixed in this demo.", "The network needs numbers it can transform and compare."),
+        layer("Position", "Add a small position vector to each token embedding.", "Position changes the representation of a token when it moves within the sequence."),
+        layer("Q, K, V", "Three weight matrices project the inputs into queries, keys, and values. Queries look for information, keys describe what can be matched, and values carry content.", "Separate projections let the model use different features for matching and for the information it will combine."),
+        layer("Attention", "Compare each query with every key using a scaled dot product. Softmax turns the scores into weights for that query.", "Each token can distribute its attention across other tokens and itself according to the input.", references.transformer),
+        layer("Weighted sum", "Use the attention weights to blend the value vectors. This single-head demo uses an identity output projection.", "Each token can incorporate information from elsewhere in the sequence."),
+        layer("Add & norm", "Add the attention output to its input, then normalize across the dimensions of each token.", "A residual connection keeps a direct path for the input. Layer normalization stabilizes the scale of each token's activations."),
+        layer("Feed-forward", "Apply the same two dense projections and a ReLU to each token separately.", "Attention mixes tokens. The feed-forward block transforms the features inside each token."),
+        layer("Encoder output", "Add the feed-forward result to its input and normalize again.", "The output vectors contain context from attention and can feed another encoder block or a task-specific model.")
       ],
       forward: transformer
     }

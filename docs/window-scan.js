@@ -7,10 +7,12 @@ function createWindowScan(data, onSelect) {
   const title = convolution ? "Convolution" : pooling ? "Max pooling" : "ReLU";
   const node = element("section", "window-scan");
   node.dataset.operation = data.kind;
+  node.dataset.window = size;
   node.setAttribute("aria-label", "Animated " + title);
   const summary = convolution ?
     "The filter moves left to right across each row. Select a feature map cell to jump to it." :
-    pooling ? "The 2 × 2 window moves two cells at a time. The outlined maximum is copied to the output." :
+    pooling ? "The 2 × 2 window moves " + (data.stride === 1 ? "one cell" : data.stride + " cells") +
+      " at a time. The outlined maximum is copied to the output." :
       "ReLU visits one cell at a time. Watch negative inputs turn into zero.";
   const boards = element("div", "scan-figures");
   const math = element("div", "scan-work");
@@ -58,11 +60,12 @@ function createWindowScan(data, onSelect) {
   boards.append(figure(inputLabel, shape(image), source));
 
   const windowGrid = grid("scan-weights", size);
+  const weights = kernel?.flat();
   const windowCells = Array.from({ length: size ** 2 }, (_, index) => {
     const cell = element("span", "scan-cell");
     windowGrid.append(cell);
     if (convolution) {
-      const weight = kernel.flat()[index];
+      const weight = weights[index];
       cell.textContent = formatValue(weight);
       cell.dataset.sign = weight < 0 ? "negative" : "positive";
       overlay.append(element("span", "scan-weight-badge", formatValue(weight)));

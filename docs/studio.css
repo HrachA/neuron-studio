@@ -113,7 +113,7 @@ h1 { max-width: 23ch; font-size: clamp(2rem, 3.5vw, 3.1rem); font-weight: 720; l
 .lab-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 19px 21px 15px; }
 .lab-header h2 { font-size: clamp(1.27rem, 2vw, 1.72rem); line-height: 1.18; letter-spacing: -.045em; }
 .lab-header p { margin-top: 5px; color: var(--muted); }
-.example-label, .layer-control { display: grid; gap: 4px; color: var(--muted); font-size: .83rem; font-weight: 640; }
+.example-label, .setting-label, .layer-control { display: grid; gap: 4px; color: var(--muted); font-size: .83rem; font-weight: 640; }
 .example-label { width: min(200px, 100%); flex: 0 0 auto; }
 select {
   appearance: none;
@@ -131,6 +131,11 @@ select {
   font-weight: 540;
 }
 
+.network-settings { min-width: 0; margin: 0 21px 12px; padding: 7px 12px 10px; border: 1px solid var(--line); border-radius: 9px; }
+.network-settings legend { padding: 0 4px; color: #544766; font-size: .88rem; font-weight: 680; }
+.setting-controls { display: flex; flex-wrap: wrap; gap: 8px 13px; }
+.setting-label { width: min(195px, 100%); }
+.setting-label select { min-height: 34px; }
 .flow { margin-inline: 21px; padding: 12px 12px 14px; background: #f7f4fc; border: 1px solid #ebe4f7; border-radius: 10px; }
 .flow h3 { padding-inline: 2px; font-size: .88rem; font-weight: 680; color: #544766; }
 .network-playback { margin-top: 9px; padding: 0 2px; }
@@ -237,7 +242,8 @@ button.tile[data-selected] { color: #fff; background: var(--purple); }
   .architecture-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .architecture-button { min-height: 49px; }
   .lab-header { flex-wrap: wrap; padding: 14px 12px 12px; }
-  .flow { margin-inline: 12px; }
+  .flow, .network-settings { margin-inline: 12px; }
+  .setting-label { flex: 1 1 120px; max-width: 195px; }
   .stages { grid-template-columns: repeat(auto-fit, minmax(min(100%, 75px), 1fr)); }
   .inspection { grid-template-columns: minmax(0, 1fr); padding: 12px; }
 }

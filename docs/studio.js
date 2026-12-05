@@ -6,7 +6,7 @@ const stageList = $("stages");
 const exampleSelect = $("example");
 const layerControls = $("layer-controls");
 const matrices = $("matrices");
-const state = { model: "", stage: 0, input: null, channel: 0, time: 0, token: 0, row: 0, col: 0 };
+const state = { model: "", stage: 0, input: null, settings: {}, channel: 0, time: 0, token: 0, row: 0, col: 0 };
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -23,6 +23,7 @@ function icon(name) {
 }
 
 const architectureButtons = new Map();
+const settingsByModel = new Map();
 let stageButtons = [];
 let layerPlayback = null;
 let networkPlayback = null;
@@ -34,6 +35,34 @@ function scanDelay(kind) {
 
 function syncNetworkPosition(step) {
   networkPlayback?.seek(layerStarts[state.stage] + step, { renderFrame: false });
+}
+
+function mountNetworkSettings(architecture) {
+  const settings = settingsByModel.get(state.model) ??
+    Object.fromEntries(architecture.settings.map(({ name, initial }) => [name, initial]));
+  settingsByModel.set(state.model, settings);
+  state.settings = settings;
+  $("setting-controls").replaceChildren(...architecture.settings.map(({ name, label, options }) => {
+    const wrapper = element("label", "setting-label", label);
+    const select = element("select");
+    select.id = "setting-" + name;
+    select.replaceChildren(...options.map(([value, text]) => new Option(text, value)));
+    select.value = settings[name];
+    select.addEventListener("change", () => {
+      const [value, text] = options[select.selectedIndex];
+      settings[name] = value;
+      rebuildNetwork(architecture);
+      announce(label + " set to " + text + ". Network calculations updated.");
+    });
+    wrapper.append(select);
+    return wrapper;
+  }));
+}
+
+function rebuildNetwork(architecture) {
+  Object.assign(state, { row: 0, col: 0, time: 0 });
+  mountNetworkPlayback(architecture);
+  render();
 }
 
 function mountNetworkPlayback(architecture) {
@@ -88,6 +117,7 @@ function setArchitecture(key) {
   const architecture = StudioModels[key];
   Object.assign(state, { model: key, stage: architecture.initial, channel: 0, token: 0 });
   loadExample(0);
+  mountNetworkSettings(architecture);
   $("network-title").textContent = architecture.name;
   $("network-description").textContent = architecture.description;
   exampleSelect.replaceChildren(...architecture.examples.map(({ label }, i) => new Option(label, i)));
@@ -112,18 +142,12 @@ function setArchitecture(key) {
     item.append(button);
     return item;
   }));
-  mountNetworkPlayback(architecture);
-  render();
+  rebuildNetwork(architecture);
   announce(architecture.name + ". " + architecture.layers[state.stage].name + " selected.");
 }
 
 function loadExample(index) {
   state.input = structuredClone(StudioModels[state.model].examples[index].data);
-  state.time = 0;
-  if (state.model === "cnn") {
-    state.row = 0;
-    state.col = 0;
-  }
 }
 
 function announce(text) {
@@ -346,8 +370,8 @@ function render(step) {
   renderControls(detail);
   $("values-title").textContent = lesson.name + " values";
   $("layer-title").textContent = lesson.name;
-  $("layer-description").textContent = lesson.description;
-  $("layer-why").textContent = lesson.why;
+  $("layer-description").textContent = detail.description ?? lesson.description;
+  $("layer-why").textContent = detail.why ?? lesson.why;
   $("layer-calculation").textContent = detail.math;
   const reference = $("reference");
   reference.hidden = !lesson.reference;
@@ -375,9 +399,12 @@ for (const [key, { short, category, icon: symbol }] of Object.entries(StudioMode
 exampleSelect.addEventListener("change", () => {
   if (exampleSelect.value === "") return;
   loadExample(Number(exampleSelect.value));
-  mountNetworkPlayback(StudioModels[state.model]);
-  render();
+  rebuildNetwork(StudioModels[state.model]);
   announce(exampleSelect.selectedOptions[0].textContent + " loaded.");
 });
 $("inspection").addEventListener("focusin", () => networkPlayback?.pause());
+$("network-settings").addEventListener("focusin", () => {
+  networkPlayback?.pause();
+  layerPlayback?.pause();
+});
 setArchitecture("cnn");

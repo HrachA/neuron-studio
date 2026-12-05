@@ -4,6 +4,8 @@ An interactive teaching lab for neural networks. Trace the inputs, weights, and 
 
 Use **Play network** in the overview to follow the selected example from input to output. It plays every calculation in each layer before moving on. Pause, resume, or step between calculations across layer boundaries. Select a layer in the overview to jump directly to it.
 
+Use **Network settings** to change the CNN’s filter size or pooling stride, the MLP’s hidden activation, the RNN’s recurrent weight, or the Transformer’s attention temperature. Changing a setting recomputes the output and updates playback for the current layer.
+
 The [training playground](https://hracha.github.io/neuron-studio/training.html) lets you train a small network and watch its decision boundary change.
 
 GitHub Pages publishes the `docs/` folder from the `main` branch. Edit the site files in `docs/` and push to `main` to publish an update.

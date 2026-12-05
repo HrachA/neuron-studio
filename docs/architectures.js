@@ -22,6 +22,7 @@ const StudioModels = (() => {
   const layer = (name, description, why, reference) => ({ name, description, why, reference });
   const view = (input, output, math, weights = [], controls = []) => ({ input, output, math, weights, controls });
   const control = (name, label, options) => ({ name, label, options });
+  const setting = (name, label, initial, options) => ({ name, label, initial, options });
   const coordinate = (row, col) => "(" + (row + 1) + ", " + (col + 1) + ")";
   const number = value => Number(value.toFixed(3)).toString();
   const frame = (title, description, ...blocks) => ({ title, description, blocks });
@@ -82,16 +83,19 @@ const StudioModels = (() => {
   };
 
   const kernelLabels = ["Vertical edge", "Horizontal edge"];
-  const kernels = [
-    [[-1, 0, 1], [-1, 0, 1], [-1, 0, 1]],
-    [[-1, -1, -1], [0, 0, 0], [1, 1, 1]]
-  ];
   const cnnClasses = ["Vertical", "Horizontal"];
-  const cnnWeights = [
-    [1, 1, 1, 1, -1, -1, -1, -1],
-    [-1, -1, -1, -1, 1, 1, 1, 1]
-  ];
   const imageSize = 6;
+  const poolWindow = 2;
+  const filterSizes = [2, 3, 5];
+
+  function edgeKernels(size) {
+    const line = Array.from({ length: size }, (_, i) => Math.sign(i - (size - 1) / 2));
+    return [
+      Array.from({ length: size }, () => line),
+      line.map(weight => Array(size).fill(weight))
+    ];
+  }
+
   function image(rule) {
     return Array.from({ length: imageSize }, (_, r) =>
       Array.from({ length: imageSize }, (_, c) => Number(rule(r, c))));
@@ -109,49 +113,66 @@ const StudioModels = (() => {
   }
 
   function cnn(input, state) {
-    const convolved = kernels.map(kernel => windows(input, 3, 1, window => dot(window, kernel.flat())));
+    const { filterSize = 3, poolStride = 2 } = state.settings ?? {};
+    const kernels = edgeKernels(filterSize);
+    const convolved = kernels.map(kernel => {
+      const weights = kernel.flat();
+      return windows(input, filterSize, 1, window => dot(window, weights));
+    });
     const activated = convolved.map(channel => channel.map(row => row.map(relu)));
-    const pooled = activated.map(channel => windows(channel, 2, 2, window => Math.max(...window)));
+    const pooled = activated.map(channel => windows(channel, poolWindow, poolStride, window => Math.max(...window)));
     const flattened = pooled.flat(2);
+    const poolWidth = pooled[0][0].length;
+    const mapLength = pooled[0].length * poolWidth;
+    const cnnWeights = cnnClasses.map((_, target) =>
+      flattened.map((__, index) => Math.floor(index / mapLength) === target ? 1 : -1));
     const bias = [0, 0];
     const logits = dense(flattened, cnnWeights, bias);
     const probabilities = softmax(logits);
-    const { channel, row, col } = state;
+    const { channel } = state;
+    const row = Math.min(state.row, convolved[channel].length - 1);
+    const col = Math.min(state.col, convolved[channel][0].length - 1);
     const name = kernelLabels[channel];
     const kernel = kernels[channel];
+    const kernelWeights = kernel.flat();
+    const responseScale = kernelWeights.filter(weight => weight > 0).length;
     const filters = [control("channel", "Feature map", kernelLabels)];
-    const featureInput = matrix(name + " responses", convolved[channel], { scale: 3 });
-    const featureOutput = matrix(name + " activations", activated[channel], { scale: 3 });
+    const featureInput = matrix(name + " responses", convolved[channel], { scale: responseScale });
+    const featureOutput = matrix(name + " activations", activated[channel], { scale: responseScale });
     const point = (label, values, r = row, c = col) =>
-      matrix(label, values, { scale: 3, region: [r, c, 1] });
+      matrix(label, values, { scale: responseScale, region: [r, c, 1] });
     const location = coordinate(row, col);
-    const pixelPatch = patch(input, row, col, 3);
+    const pixelPatch = patch(input, row, col, filterSize);
     const products = pixelPatch.map((values, y) => values.map((pixel, x) => pixel * kernel[y][x]));
     const response = convolved[channel][row][col];
-    const poolRow = Math.min(row, 1);
-    const poolCol = Math.min(col, 1);
-    const poolPatch = patch(activated[channel], poolRow * 2, poolCol * 2, 2);
+    const poolRow = Math.min(row, pooled[channel].length - 1);
+    const poolCol = Math.min(col, poolWidth - 1);
+    const poolPatch = patch(activated[channel], poolRow * poolStride, poolCol * poolStride, poolWindow);
     const poolResult = pooled[channel][poolRow][poolCol];
+    const unusedBorder = convolved[channel][0].length > (poolWidth - 1) * poolStride + poolWindow;
     const featureNames = flattened.map((_, index) => "f" + (index + 1));
-    const flat = vector("Features", flattened, { columns: featureNames, scale: 3 });
+    const flat = vector("Features", flattened, { columns: featureNames, scale: responseScale });
     const scores = vector("Class scores", logits, { columns: cnnClasses });
 
     const stages = [
       view([], [matrix("Grayscale pixels", input, { scale: 1, cells: "pixel" })],
         "Each pixel is 0 (dark) or 1 (bright). Click a pixel to change it, then inspect a later layer."),
-      view([matrix("Grayscale pixels", input, { scale: 1, region: [row, col, 3] })],
+      view([matrix("Grayscale pixels", input, { scale: 1, region: [row, col, filterSize] })],
         [point(name + " response", convolved[channel])],
-        "Output cell " + location + "\n" + equation(pixelPatch.flat().map((value, i) => product(value, kernel.flat()[i])), response),
+        "Output cell " + location + "\n" + equation(pixelPatch.flat().map((value, i) => product(value, kernelWeights[i])), response),
         [matrix(name + " kernel", kernel, { scale: 1 })], filters),
       view([{ ...featureInput, region: [row, col, 1] }], [point(name + " activation", activated[channel])],
         "Output cell " + location + "\nmax(0, " + number(convolved[channel][row][col]) + ") = " +
         number(activated[channel][row][col]), [], filters),
-      view([{ ...featureOutput, region: [poolRow * 2, poolCol * 2, 2] }],
+      view([{ ...featureOutput, region: [poolRow * poolStride, poolCol * poolStride, poolWindow] }],
         [point(name + " pooled", pooled[channel], poolRow, poolCol)],
         "Output cell " + coordinate(poolRow, poolCol) + "\nmax(" + poolPatch.flat().join(", ") + ") = " + poolResult, [], filters),
-      view([matrix("Vertical edge pooled", pooled[0], { scale: 3 }), matrix("Horizontal edge pooled", pooled[1], { scale: 3 })],
-        [flat], "Read each map row by row. Put the four vertical-edge values first, then the four horizontal-edge values."),
-      view([flat], [scores], "For each class\nscore = Σ(weight × feature) + bias",
+      view([matrix("Vertical edge pooled", pooled[0], { scale: responseScale }),
+        matrix("Horizontal edge pooled", pooled[1], { scale: responseScale })],
+        [flat], "Read each map row by row. Put the " + mapLength + " vertical-edge values first, then the " +
+        mapLength + " horizontal-edge values."),
+      view([flat], [scores], "For each class\nscore = Σ(weight × feature) + bias\n" +
+        "Matching filters get +1 and opposing filters get −1. The number of weights follows the feature count.",
         [matrix("Classifier weights", cnnWeights, { rows: cnnClasses, columns: featureNames, scale: 1 }),
           vector("Biases", bias, { columns: cnnClasses })]),
       view([scores], [vector("Class probabilities", probabilities, { columns: cnnClasses, scale: 1, percent: true })],
@@ -159,16 +180,22 @@ const StudioModels = (() => {
         (Math.abs(probabilities[0] - probabilities[1]) < 1e-8 ? "Both classes are equally likely in this example." :
           "Highest probability · " + cnnClasses[probabilities[0] > probabilities[1] ? 0 : 1]))
     ];
-    stages[1].scan = { kind: "convolution", image: input, window: 3, stride: 1,
+    stages[1].description = "Slide a " + filterSize + " × " + filterSize +
+      " filter one pixel at a time without padding. Multiply the matching pixels and weights, then add the products.";
+    stages[1].scan = { kind: "convolution", image: input, window: filterSize, stride: 1,
       kernel, products, output: convolved[channel], response };
     stages[2].scan = { kind: "relu", image: convolved[channel], window: 1, stride: 1,
       patch: [[convolved[channel][row][col]]], output: activated[channel], response: activated[channel][row][col] };
-    stages[3].scan = { kind: "pooling", image: activated[channel], window: 2, stride: 2,
+    stages[3].description = "Take the largest value in each 2 × 2 window. With stride " + poolStride +
+      (poolStride === 1 ? ", adjacent windows overlap." : ", adjacent windows do not overlap.") +
+      (unusedBorder ? " The last row and column are skipped because they fall outside the full windows." : "");
+    stages[3].scan = { kind: "pooling", image: activated[channel], window: poolWindow, stride: poolStride,
       patch: poolPatch, output: pooled[channel], response: poolResult };
     stages[4].trace = () => flattened.map((_, i) => {
-      const mapIndex = Math.floor(i / 4);
-      const row = Math.floor(i % 4 / 2);
-      const col = i % 2;
+      const mapIndex = Math.floor(i / mapLength);
+      const position = i % mapLength;
+      const row = Math.floor(position / poolWidth);
+      const col = position % poolWidth;
       return frame("Fill feature f" + (i + 1), "Copy row " + (row + 1) + ", column " + (col + 1) +
         " from the " + kernelLabels[mapIndex].toLowerCase() + " map into this vector position.",
         matrix(kernelLabels[mapIndex] + " map", pooled[mapIndex], { region: [row, col, 1] }),
@@ -177,16 +204,27 @@ const StudioModels = (() => {
     stages[5].trace = () => denseSteps(flat, scores, cnnWeights, bias);
     stages[6].trace = () => softmaxSteps(scores, stages[6].output[0]);
     for (const [index, maps] of [[1, convolved], [2, activated], [3, pooled]]) {
-      stages[index].overview = maps.map(values => matrix("", values, { scale: 3 }));
+      stages[index].overview = maps.map(values => matrix("", values, { scale: responseScale }));
     }
     return stages;
   }
 
-  function mlp(input) {
+  const mlpActivations = {
+    relu: { label: "ReLU", apply: relu, equation: value => "max(0, " + value + ")",
+      description: "ReLU passes positive hidden scores and clips negative scores to zero." },
+    tanh: { label: "Tanh", apply: Math.tanh, equation: value => "tanh(" + value + ")",
+      description: "Tanh smoothly maps the hidden scores into the range (−1, 1)." },
+    linear: { label: "Linear (no activation)", apply: value => value, equation: value => value,
+      description: "The linear setting sends each hidden score through unchanged." }
+  };
+
+  function mlp(input, { settings } = {}) {
+    const activationName = settings?.activation ?? "relu";
+    const activation = mlpActivations[activationName];
     const weights = [[1, 1], [1, 1]];
     const bias = [0, -1];
     const hidden = dense(input, weights, bias);
-    const active = hidden.map(relu);
+    const active = hidden.map(activation.apply);
     const outputWeights = [[8, -16]];
     const outputBias = [-4];
     const logit = dense(active, outputWeights, outputBias)[0];
@@ -201,15 +239,21 @@ const StudioModels = (() => {
       view([], [inputs], "The XOR target is 1 when exactly one input is 1; otherwise it is 0."),
       view([inputs], [pre], "h₁ = x₁ + x₂\nh₂ = x₁ + x₂ − 1",
         [matrix("Hidden weights", weights, { rows: neurons, columns: features }), vector("Hidden biases", bias, { columns: neurons })]),
-      view([pre], [activations], "Apply max(0, h) separately to each hidden score."),
+      view([pre], [activations], activationName === "linear" ? "Output = hidden score." :
+        "Apply " + activation.equation("h") + " separately to each hidden score."),
       view([activations], [score], "logit = 8 × h₁ − 16 × h₂ − 4",
         [matrix("Output weights", outputWeights, { rows: ["Logit"], columns: neurons }), vector("Output bias", outputBias)]),
       view([score], [vector("Probability of XOR = 1", [p], { scale: 1, percent: true })],
         "p = 1 / (1 + exp(−" + "(" + number(logit) + ")))\nPredicted label · " + Number(p >= 0.5))
     ];
+    stages[2].description = activation.description;
+    stages[2].why = activationName === "linear" ?
+      "With a linear activation, the dense layers combine into one affine transformation. The classifier cannot separate the XOR inputs with a single straight line." :
+      "A nonlinear activation lets the network represent a more complex boundary for XOR. The example weights were chosen for ReLU.";
     stages[1].trace = () => denseSteps(inputs, pre, weights, bias);
     stages[2].trace = () => hidden.map((value, i) =>
-      frame("Activate " + neurons[i], "max(0, " + number(value) + ") = " + number(active[i]) + ".",
+      frame(activationName === "linear" ? "Pass through " + neurons[i] : "Activate " + neurons[i],
+        activation.equation(number(value)) + " = " + number(active[i]) + ".",
         { ...pre, region: [0, i, 1] }, { ...activations, region: [0, i, 1], reveal: i + 1 }));
     stages[3].trace = () => denseSteps(activations, score, outputWeights, outputBias);
     stages[4].trace = () => sigmoidSteps(score, stages[4].output[0]);
@@ -217,10 +261,10 @@ const StudioModels = (() => {
   }
 
   const wordValue = { good: 1, neutral: 0, bad: -1 };
-  function rnn(words, { time }) {
+  function rnn(words, { time, settings }) {
     const inputs = words.map(word => wordValue[word]);
     const inputWeight = 0.8;
-    const recurrentWeight = 0.55;
+    const recurrentWeight = settings?.recurrentWeight ?? 0.55;
     const bias = 0;
     const states = [0];
     for (const input of inputs) {
@@ -239,7 +283,7 @@ const StudioModels = (() => {
       view([vector("Current token", [inputs[time]], { columns: [words[time]], scale: 1 }),
         vector("Previous hidden state", [states[time]], { scale: 1 })],
         [vector("Hidden states by step", states.slice(1), { columns: words, scale: 1, region: [0, time, 1] })],
-        "h" + (time + 1) + " = tanh(0.80 × " + number(inputs[time]) + " + 0.55 × " + number(states[time]) +
+        "h" + (time + 1) + " = tanh(0.80 × " + number(inputs[time]) + " + " + number(recurrentWeight) + " × " + number(states[time]) +
         ")\n≈ " + number(states[time + 1]),
         [vector("Shared parameters", [inputWeight, recurrentWeight, bias], { columns: ["Input", "State", "Bias"], scale: 1 })],
         [control("time", "Time step", tokens)]),
@@ -248,9 +292,13 @@ const StudioModels = (() => {
       view([output], [vector("Sentiment probabilities", [1 - p, p], { columns: ["Negative", "Positive"], scale: 1, percent: true })],
         "p(positive) = sigmoid(logit)\np(negative) = 1 − p(positive)")
     ];
+    stages[1].why = recurrentWeight === 0 ?
+      "With a recurrent weight of zero, only the current word affects the new hidden state." :
+      "The recurrent weight controls how much of the previous hidden state carries into the next step. The same weight is reused at every position.";
     stages[1].traceCursor = "time";
     stages[1].trace = () => words.map((word, i) =>
-      frame("Read “" + word + "”", "Combine this word with the previous hidden state, then apply tanh.",
+      frame("Read “" + word + "”", "Weight the word by 0.80 and the previous hidden state by " +
+        number(recurrentWeight) + ", then apply tanh.",
         vector("Encoded word and previous hidden state", [inputs[i], states[i]], { columns: ["Word", "State"] }),
         vector("Before tanh", [inputWeight * inputs[i] + recurrentWeight * states[i] + bias]),
         vector("New hidden state", [states[i + 1]])));
@@ -293,14 +341,15 @@ const StudioModels = (() => {
   const ffIn = [[0.6, -0.3, 0.1], [0.2, 0.5, -0.2], [-0.4, 0.3, 0.7], [0.1, -0.3, 0.8]];
   const ffOut = [[0.5, 0.1, -0.25, 0.15], [0.2, 0.6, 0.1, -0.15], [-0.3, 0.05, 0.55, 0.2]];
 
-  function transformer(words, { token }) {
+  function transformer(words, { token, settings }) {
+    const temperature = settings?.temperature ?? 1;
     const raw = words.map(word => embeddings[word]);
     const x = raw.map((word, index) => add(word, positions[index]));
     const project = weights => x.map(row => dense(row, weights, zero));
     const q = project(queryMatrix);
     const k = project(keyMatrix);
     const v = project(valueMatrix);
-    const scores = q.map(query => k.map(key => dot(query, key) / Math.sqrt(query.length)));
+    const scores = q.map(query => k.map(key => dot(query, key) / (Math.sqrt(query.length) * temperature)));
     const attention = scores.map(softmax);
     const context = attention.map(row => zero.map((_, dim) => dot(row, v.map(value => value[dim]))));
     const projected = context.map(row => dense(row, identity, zero));
@@ -327,7 +376,7 @@ const StudioModels = (() => {
       view([vector("Query · " + words[token], q[token]), forWords("Keys", k)],
         [forWords("Scores before softmax", scores, { columns: words }),
           forWords("Attention weights", attention, { columns: words, scale: 1, percent: true, region: [token, 0, 1, words.length] })],
-        "scoreᵢⱼ = dot(qᵢ, kⱼ) / √3\nNormalize each query row with softmax.", [], tokenControls),
+        "scoreᵢⱼ = dot(qᵢ, kⱼ) / (√3 × " + number(temperature) + ")\nNormalize each query row with softmax.", [], tokenControls),
       view([vector("Attention from " + words[token], attention[token], { columns: words, scale: 1, percent: true }),
         forWords("Values V", v)], [forWords("Context vectors", projected, { region: [token, 0, 1, 3] })],
         "Each context is a weighted sum of the value vectors.\nWeighted sums pass through Wₒ, the identity here.",
@@ -340,6 +389,7 @@ const StudioModels = (() => {
       view([normal, ffResult], [forWords("Contextual token representations", encoded)],
         "Encoder output = LayerNorm(Y + feed-forward output)\nThe encoder returns one vector per token.", [], inspectToken)
     ];
+    stages[3].why = "Lower temperatures make the attention weights more concentrated on the strongest matches. Higher temperatures spread the weights more evenly.";
     stages[0].trace = () => words.map((word, i) =>
       frame("Look up “" + word + "”", "Take the row for this word from the fixed embedding table.",
         forWords("Embedding table", raw, { region: [i, 0, 1, 3] }), vector("Vector for " + word, raw[i])));
@@ -353,7 +403,8 @@ const StudioModels = (() => {
         vector("Token vector", x[token]), params(label + " weights", weights), vector(label, projected[token])));
     stages[3].trace = () => [
       ...words.map((word, i) =>
-        frame("Compare “" + words[token] + "” with “" + word + "”", "Take the query–key dot product, then divide by √3.",
+        frame("Compare “" + words[token] + "” with “" + word + "”", "Take the query–key dot product, then divide by √3 × " +
+          number(temperature) + ".",
           vector("Query", q[token]), vector("Key", k[i]), vector("Scaled score", [scores[token][i]]))),
       ...softmaxSteps(vector("Scaled scores", scores[token], { columns: words }),
         vector("Attention weights", attention[token], { columns: words, percent: true, scale: 1 }))
@@ -391,6 +442,10 @@ const StudioModels = (() => {
       short: "CNN", name: "Convolutional neural network", category: "Image patterns", icon: "grid",
       description: "A tiny image classifier that looks for vertical and horizontal edges.",
       initial: 1,
+      settings: [
+        setting("filterSize", "Filter size", 3, filterSizes.map(size => [size, size + " × " + size])),
+        setting("poolStride", "Pooling stride", 2, [[1, "1 pixel"], [2, "2 pixels"]])
+      ],
       examples: [
         { label: "Vertical edge", data: image((r, c) => c >= 3) },
         { label: "Horizontal edge", data: image(r => r >= 3) },
@@ -399,11 +454,11 @@ const StudioModels = (() => {
       ],
       layers: [
         layer("Input", "The input is a 6 × 6 grayscale image. Each cell represents one pixel.", "The grid keeps neighboring pixels together so the network can look for local patterns."),
-        layer("Convolution", "Slide a 3 × 3 filter across the image. At each position, multiply the pixel values by their matching filter weights and add the nine products.", "Shared weights let the same filter detect an edge anywhere in the image. Each filter produces its own feature map.", references.convolution),
+        layer("Convolution", "Slide a filter across the image and add the products of the matching pixels and weights.", "Shared weights let the same filter detect an edge anywhere in the image. Each filter produces its own feature map.", references.convolution),
         layer("ReLU", "ReLU keeps positive responses and turns negative responses into zero.", "Nonlinearity lets later layers combine simpler features into more complex patterns."),
-        layer("Max pooling", "Take the largest value in each 2 × 2 window. A stride of 2 moves the window two cells at a time.", "Pooling makes the map smaller while retaining the strongest local response. Small shifts of a feature can still produce the same pooled value.", references.pooling),
-        layer("Flatten", "Read each 2 × 2 feature map in row order and join the values into one vector.", "The dense classifier in this example expects a list of features, so each pooled position gets its own entry."),
-        layer("Dense", "Multiply the eight features by a class-specific set of weights and add a bias to get each raw class score, or logit.", "A classifier can weigh evidence from several filters and positions at once."),
+        layer("Max pooling", "Take the largest value in each window.", "Pooling makes the map smaller while retaining the strongest local response. Small shifts of a feature can still produce the same pooled value.", references.pooling),
+        layer("Flatten", "Read each pooled feature map in row order and join the values into one vector.", "The dense classifier in this example expects a list of features, so each pooled position gets its own entry."),
+        layer("Dense", "Multiply the features by a class-specific set of weights and add a bias to get each raw class score, or logit.", "A classifier can weigh evidence from several filters and positions at once."),
         layer("Softmax", "Convert the two logits to positive values that add up to one.", "The class scores become comparable probabilities within this toy model, including a tie when the evidence is equal.")
       ],
       forward: cnn
@@ -412,12 +467,14 @@ const StudioModels = (() => {
       short: "MLP", name: "Multilayer perceptron", category: "Tabular patterns", icon: "dense",
       description: "A fully connected network that models the XOR rule.",
       initial: 1,
+      settings: [setting("activation", "Hidden activation", "relu",
+        Object.entries(mlpActivations).map(([value, spec]) => [value, spec.label]))],
       examples: [[1, 0], [0, 1], [0, 0], [1, 1]].map(data => ({ label: "x₁ = " + data[0] + ", x₂ = " + data[1], data })),
       layers: [
         layer("Input", "Two binary features describe one example.", "The XOR rule combines two inputs. The individual values alone cannot determine the answer."),
         layer("Hidden dense", "Each hidden neuron combines both input features with its own weights and bias.", "A bias can move the point at which a neuron starts responding to its inputs."),
-        layer("ReLU", "Apply max(0, x) to each hidden score.", "The nonlinear activation allows this network to represent XOR, whose positive cases cannot be separated by one straight line."),
-        layer("Output dense", "Combine the two hidden activations into a single logit.", "The negative second weight cancels the positive response when both input bits are on."),
+        layer("Hidden activation", "Transform each hidden score separately.", "The activation affects the classification boundary."),
+        layer("Output dense", "Combine the two hidden activations into a single logit.", "The negative second weight can cancel a positive contribution from the first hidden unit."),
         layer("Sigmoid", "Map the logit to a value between 0 and 1.", "A threshold of 0.5 converts the probability into the predicted binary label.")
       ],
       forward: mlp
@@ -426,13 +483,15 @@ const StudioModels = (() => {
       short: "RNN", name: "Recurrent neural network", category: "Ordered sequences", icon: "loop",
       description: "Follow a hidden state as a small network reads a sequence of words.",
       initial: 1,
+      settings: [setting("recurrentWeight", "Recurrent weight", 0.55,
+        [[0, "0 · No carry"], [0.55, "0.55 · Default"], [0.9, "0.9 · More carry"]])],
       examples: [["good", "good", "bad"], ["bad", "bad", "good"], ["good", "neutral", "bad"], ["bad", "neutral", "good"]]
         .map(data => ({ label: data.join(" · "), data })),
       layers: [
         layer("Sequence input", "The network reads the words in order. A small lookup encodes each word as a single number.", "Changing the order can change the final state, even when the same words are present."),
         layer("Recurrent cell", "At each step, mix the current input with the previous hidden state and apply tanh. The initial hidden state is zero.", "The network can use information from earlier steps. It reuses the same weights at every position.", references.recurrent),
         layer("Readout", "Use the final hidden state to calculate one score for the sequence.", "For a sequence-level prediction, the readout needs a representation that summarizes the input seen so far."),
-        layer("Sigmoid", "Turn the logit into a positive-sentiment probability.", "Both outcomes can be shown on one scale. The example uses a hand-built state and carries recent words more strongly.")
+        layer("Sigmoid", "Turn the logit into a positive-sentiment probability.", "Both outcomes can be shown on one scale. The prediction depends on the final state after reading the sequence.")
       ],
       forward: rnn
     },
@@ -440,6 +499,8 @@ const StudioModels = (() => {
       short: "Transformer", name: "Transformer encoder", category: "Token relationships", icon: "attention",
       description: "A single attention head builds a contextual vector for each token.",
       initial: 3,
+      settings: [setting("temperature", "Attention temperature", 1,
+        [[0.5, "0.5 · Sharper"], [1, "1 · Standard"], [2, "2 · Softer"]])],
       examples: [["red", "apple", "grows"], ["blue", "sky", "glows"], ["apple", "grows", "red"]]
         .map(data => ({ label: data.join(" "), data })),
       layers: [

@@ -6,7 +6,9 @@ const StudioDiagrams = (() => {
     const { values, region } = block;
     const width = values[0].length;
     const scale = block.scale ?? Math.max(1, ...values.flat().map(Math.abs));
-    square.style.setProperty("--columns", width);
+    const wrapped = style === "vector" && width > 8;
+    square.style.setProperty("--columns", wrapped ? 8 : width);
+    if (wrapped) square.dataset.wrapped = "";
     values.forEach((row, y) => row.forEach((value, x) => {
       const cell = element("i", "miniature-cell");
       const proportion = Math.min(Math.abs(value) / scale, 1);

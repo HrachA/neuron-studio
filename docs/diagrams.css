@@ -28,6 +28,7 @@
 .miniature-neurons { --mini-cell: 11px; border: none; background: transparent; gap: 6px; }
 .miniature-neurons .miniature-cell { border: 1px solid #8c70c8; border-radius: 50%; }
 .miniature-probabilities .miniature-cell, .miniature-vector .miniature-cell { height: calc(var(--mini-cell, 6px) * 1.45); }
+.miniature-vector[data-wrapped] .miniature-cell { height: 4px; }
 
 .component-visual {
   display: flex;
@@ -140,6 +141,8 @@
   .scan-toolbar .step-button { padding-inline: 8px; }
   .scan-work { padding: 7px; gap: 6px; }
   .scan-product { justify-content: center; }
+  .window-scan[data-window="5"] .scan-figures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .window-scan[data-window="5"] .scan-work { grid-template-columns: minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) {
   .filter-overlay { transition: none; }

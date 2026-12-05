@@ -43,13 +43,17 @@
       <aside class="architecture-picker" aria-labelledby="architectures-title">
         <h2 id="architectures-title">Architectures</h2>
         <div id="architectures" class="architecture-list" role="group" aria-labelledby="architectures-title"></div>
-        <p class="model-note">These small networks use fixed example weights so you can trace every calculation.</p>
+        <p class="model-note">These small networks use example weights so you can trace every calculation.</p>
       </aside>
       <section class="lab" aria-labelledby="network-title">
         <header class="lab-header">
           <div><h2 id="network-title"></h2><p id="network-description"></p></div>
           <label class="example-label" for="example">Example input<select id="example"></select></label>
         </header>
+        <fieldset id="network-settings" class="network-settings">
+          <legend>Network settings</legend>
+          <div id="setting-controls" class="setting-controls"></div>
+        </fieldset>
         <section class="flow" aria-labelledby="flow-title">
           <h3 id="flow-title">Network overview</h3>
           <div id="network-playback" class="network-playback" role="group" aria-label="Network playback"></div>

@@ -26,26 +26,59 @@ const architectureButtons = new Map();
 let stageButtons = [];
 let layerPlayback = null;
 let networkPlayback = null;
+let layerStarts = [];
+
+function scanDelay(kind) {
+  return kind === "pooling" ? 1250 : 850;
+}
+
+function syncNetworkPosition(step) {
+  networkPlayback?.seek(layerStarts[state.stage] + step, { renderFrame: false });
+}
 
 function mountNetworkPlayback(architecture) {
   networkPlayback?.stop();
   const layers = architecture.layers;
+  const stages = architecture.forward(state.input, state);
+  const frames = [];
+  layerStarts = stages.map((detail, stage) => {
+    const start = frames.length;
+    const trace = detail.trace?.();
+    const count = detail.scan ? detail.scan.output.length * detail.scan.output[0].length : trace?.length ?? 1;
+    const delay = detail.scan ? scanDelay(detail.scan.kind) : trace ? 1250 : 1600;
+    const unit = detail.scan ? "Cell" : "Step";
+    for (let step = 0; step < count; step++) {
+      frames.push({ stage, step, count, unit, delay: delay + (count > 1 && step === count - 1 ? 300 : 0) });
+    }
+    return start;
+  });
+  const describe = ({ stage, step, count, unit }) => "Layer " + (stage + 1) + " of " + layers.length +
+    " · " + layers[stage].name + (count > 1 ? " · " + unit + " " + (step + 1) + " of " + count : "");
   networkPlayback = createPlayback({
-    count: layers.length,
-    unit: "layer",
-    initial: state.stage,
+    count: frames.length,
+    unit: "calculation",
+    initial: layerStarts[state.stage],
     startAtBeginning: true,
-    delay: 2300,
+    delay: index => frames[index].delay,
     labels: {
       play: "Play network", pause: "Pause network", resume: "Resume network",
       replay: "Replay network", reset: "Reset network"
     },
-    describe: index => "Layer " + (index + 1) + " of " + layers.length + " · " + layers[index].name,
+    describe: index => describe(frames[index]),
     onInteract: () => layerPlayback?.pause(),
     onFrame(index) {
-      showStage(index);
-      announce("Layer " + (index + 1) + " of " + layers.length + ". " + layers[index].name + ".");
-    }
+      const { stage, step } = frames[index];
+      if (stage === state.stage) {
+        layerPlayback?.seek(step);
+        return;
+      }
+      state.stage = stage;
+      state.row = 0;
+      state.col = 0;
+      render(step);
+      announce("Layer " + (stage + 1) + " of " + layers.length + ". " + layers[stage].name + ".");
+    },
+    announceFrame: index => announce(describe(frames[index]))
   });
   $("network-playback").replaceChildren(networkPlayback.node);
 }
@@ -65,7 +98,13 @@ function setArchitecture(key) {
     const figure = element("span", "stage-figure");
     figure.setAttribute("aria-hidden", "true");
     button.append(figure, element("span", "stage-label", name), element("span", "stage-shape"));
-    button.addEventListener("click", () => networkPlayback.select(index));
+    button.addEventListener("click", () => {
+      if (index !== state.stage) networkPlayback.select(layerStarts[index]);
+      else {
+        networkPlayback.pause();
+        layerPlayback?.pause();
+      }
+    });
     return button;
   });
   stageList.replaceChildren(...stageButtons.map(button => {
@@ -87,14 +126,6 @@ function loadExample(index) {
   }
 }
 
-function showStage(index) {
-  if (state.stage === index) return;
-  state.stage = index;
-  state.row = 0;
-  state.col = 0;
-  render();
-}
-
 function announce(text) {
   $("announcement").textContent = text;
 }
@@ -107,7 +138,7 @@ function formatValue(value, percent) {
   return Number(scaled.toFixed(1)) + "%";
 }
 
-function mountWindowScan(detail) {
+function mountWindowScan(detail, step) {
   const { output, kind } = detail.scan;
   const cols = output[0].length;
   const count = output.length * cols;
@@ -115,7 +146,8 @@ function mountWindowScan(detail) {
   layerPlayback = createPlayback({
     count,
     unit: "cell",
-    delay: kind === "pooling" ? 1250 : 850,
+    initial: step ?? 0,
+    delay: scanDelay(kind),
     onInteract: () => networkPlayback?.pause(),
     describe: position => "Cell " + (position + 1) + " of " + count + " · row " +
       (Math.floor(position / cols) + 1) + ", column " + (position % cols + 1),
@@ -125,6 +157,7 @@ function mountWindowScan(detail) {
       const current = StudioModels.cnn.forward(state.input, state)[state.stage];
       scan.update(current.scan, state.row, state.col);
       $("layer-calculation").textContent = current.math;
+      syncNetworkPosition(position);
     },
     announceFrame() {
       announce("Output cell " + (state.row + 1) + ", " + (state.col + 1) + ". Value " +
@@ -257,7 +290,7 @@ function renderLayerData(content, detail, lesson) {
   if (focusTime !== undefined) content.querySelector('[data-time="' + focusTime + '"]')?.focus({ preventScroll: true });
 }
 
-function mountTrace(detail, lesson, content) {
+function mountTrace(detail, lesson, content, step) {
   const timeline = element("section", "trace-player");
   timeline.setAttribute("aria-label", lesson.name + " playback");
   const display = element("div", "trace-display");
@@ -265,7 +298,7 @@ function mountTrace(detail, lesson, content) {
   const cursor = detail.traceCursor;
   layerPlayback = createPlayback({
     count: frames.length,
-    initial: cursor ? state[cursor] : 0,
+    initial: step ?? (cursor ? state[cursor] : 0),
     onInteract: () => networkPlayback?.pause(),
     onFrame(index) {
       const { title, description, blocks } = frames[index];
@@ -282,6 +315,7 @@ function mountTrace(detail, lesson, content) {
         const select = $("control-" + cursor);
         if (select) select.value = index;
       }
+      syncNetworkPosition(index);
     },
     announceFrame(index) {
       announce("Step " + (index + 1) + ". " + frames[index].title + ".");
@@ -292,23 +326,22 @@ function mountTrace(detail, lesson, content) {
   layerPlayback.show();
 }
 
-function renderValues(detail, lesson) {
+function renderValues(detail, lesson, step) {
   layerPlayback?.stop();
   layerPlayback = null;
-  if (detail.scan) return mountWindowScan(detail);
+  if (detail.scan) return mountWindowScan(detail, step);
 
   const content = element("div");
   renderLayerData(content, detail, lesson);
-  if (detail.trace) mountTrace(detail, lesson, content);
+  if (detail.trace) mountTrace(detail, lesson, content, step);
   else matrices.replaceChildren(content);
 }
 
-function render() {
+function render(step) {
   const architecture = StudioModels[state.model];
   const stages = architecture.forward(state.input, state);
   const detail = stages[state.stage];
   const lesson = architecture.layers[state.stage];
-  renderValues(detail, lesson);
   StudioDiagrams.updateOverview(stageButtons, stages, state.model);
   renderControls(detail);
   $("values-title").textContent = lesson.name + " values";
@@ -325,6 +358,7 @@ function render() {
     button.parentElement.toggleAttribute("data-passed", index < state.stage);
     button.parentElement.toggleAttribute("data-handoff", index === state.stage - 1);
   });
+  renderValues(detail, lesson, step);
 }
 
 for (const [key, { short, category, icon: symbol }] of Object.entries(StudioModels)) {

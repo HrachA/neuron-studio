@@ -35,7 +35,7 @@ function createPlayback({
   }
 
   function stop() {
-    clearInterval(timer);
+    clearTimeout(timer);
     timer = null;
   }
 
@@ -59,6 +59,24 @@ function createPlayback({
     announceFrame?.(position);
   }
 
+  function seek(index, { renderFrame = true } = {}) {
+    if (index === position || index < 0 || index > last) return;
+    stop();
+    position = index;
+    if (renderFrame) show();
+    else updateControls();
+  }
+
+  function schedule() {
+    const interval = typeof delay === "function" ? delay(position) : delay;
+    timer = setTimeout(() => {
+      position++;
+      if (position === last) timer = null;
+      else schedule();
+      show();
+    }, interval);
+  }
+
   play.addEventListener("click", () => {
     if (last === 0) return;
     onInteract?.();
@@ -69,11 +87,7 @@ function createPlayback({
     const fromBeginning = position === last || (startAtBeginning && !started);
     if (fromBeginning) position = 0;
     started = true;
-    timer = setInterval(() => {
-      position++;
-      if (position === last) stop();
-      show();
-    }, delay);
+    schedule();
     if (fromBeginning) show();
     else updateControls();
   });
@@ -83,5 +97,5 @@ function createPlayback({
     if (position !== 0 || timer !== null) select(0);
   });
   updateControls();
-  return { node, show, stop, pause, select };
+  return { node, show, stop, pause, select, seek };
 }

@@ -6,10 +6,15 @@ const StudioModels = (() => {
   const dot = (left, right) => left.reduce((sum, value, index) => sum + value * right[index], 0);
   const add = (left, right) => left.map((value, index) => value + right[index]);
   const dense = (input, weights, bias) => weights.map((row, index) => dot(row, input) + bias[index]);
-  const softmax = values => {
+  function softmaxParts(values) {
     const max = Math.max(...values);
-    const exponentials = values.map(value => Math.exp(value - max));
+    const shifted = values.map(value => value - max);
+    const exponentials = shifted.map(Math.exp);
     const total = exponentials.reduce((sum, value) => sum + value, 0);
+    return { shifted, exponentials, total };
+  }
+  const softmax = values => {
+    const { exponentials, total } = softmaxParts(values);
     return exponentials.map(value => value / total);
   };
   const matrix = (label, values, options = {}) => ({ label, values, ...options });
@@ -19,8 +24,56 @@ const StudioModels = (() => {
   const control = (name, label, options) => ({ name, label, options });
   const coordinate = (row, col) => "(" + (row + 1) + ", " + (col + 1) + ")";
   const number = value => Number(value.toFixed(3)).toString();
+  const frame = (title, description, ...blocks) => ({ title, description, blocks });
   const equation = (terms, result) => terms.join(" + ") + " = " + number(result);
   const product = (a, b) => "(" + number(a) + " × " + number(b) + ")";
+
+  function denseSteps(input, output, weights, bias) {
+    const source = input.values[0];
+    return weights.flatMap((row, target) => {
+      const title = (output.columns?.[target] ?? output.label) + " · ";
+      let sum = bias[target];
+      return [
+        frame(title + "start with bias", "The running total starts at the bias.",
+          vector("Running total", [sum])),
+        ...row.map((weight, i) => {
+          const contribution = source[i] * weight;
+          const before = sum;
+          sum += contribution;
+          const selected = input.columns?.[i] ?? "Input " + (i + 1);
+          const complete = i === row.length - 1;
+          return frame(title + "add " + selected,
+            number(before) + " + " + product(source[i], weight) + " = " + number(sum) +
+            (complete ? ". All input contributions are included." : "."),
+            { ...input, region: [0, i, 1] }, vector("Weighted contribution", [contribution]),
+            vector(complete ? "Output score" : "Running total", [complete ? output.values[0][target] : sum]));
+        })
+      ];
+    });
+  }
+
+  function softmaxSteps(input, output) {
+    const { shifted, exponentials, total } = softmaxParts(input.values[0]);
+    const columns = input.columns;
+    return [
+      frame("Shift the scores", "Subtract the largest score from each score. This keeps exponentials from overflowing.",
+        input, vector("Shifted scores", shifted, { columns })),
+      frame("Exponentiate", "Raise e to each shifted score. The largest shifted score, zero, becomes one.",
+        vector("Exponential weights", exponentials, { columns })),
+      frame("Normalize", "Divide each exponential by their sum so the probabilities add up to one.",
+        vector("Sum of exponential weights", [total]), output)
+    ];
+  }
+
+  function sigmoidSteps(input, output) {
+    const logit = input.values[0][0];
+    const denominator = 1 + Math.exp(-logit);
+    return [
+      frame("Read the logit", "The logit is the signed score produced by the model.", input),
+      frame("Build the denominator", "Calculate 1 + exp(−logit).", vector("Denominator", [denominator])),
+      frame("Convert to probability", "The positive probability is the reciprocal of the denominator.", output)
+    ];
+  }
   const references = {
     convolution: ["Conv2d reference", "https://docs.pytorch.org/docs/2.15/generated/torch.nn.Conv2d.html"],
     pooling: ["MaxPool2d reference", "https://docs.pytorch.org/docs/2.15/generated/torch.nn.MaxPool2d.html"],
@@ -70,14 +123,15 @@ const StudioModels = (() => {
     const featureInput = matrix(name + " responses", convolved[channel], { scale: 3 });
     const featureOutput = matrix(name + " activations", activated[channel], { scale: 3 });
     const point = (label, values, r = row, c = col) =>
-      matrix(label, values, { scale: 3, cells: "inspect", region: [r, c, 1] });
+      matrix(label, values, { scale: 3, region: [r, c, 1] });
     const location = coordinate(row, col);
     const pixelPatch = patch(input, row, col, 3);
     const products = pixelPatch.map((values, y) => values.map((pixel, x) => pixel * kernel[y][x]));
     const response = convolved[channel][row][col];
     const poolRow = Math.min(row, 1);
     const poolCol = Math.min(col, 1);
-    const poolValues = patch(activated[channel], poolRow * 2, poolCol * 2, 2).flat();
+    const poolPatch = patch(activated[channel], poolRow * 2, poolCol * 2, 2);
+    const poolResult = pooled[channel][poolRow][poolCol];
     const featureNames = flattened.map((_, index) => "f" + (index + 1));
     const flat = vector("Features", flattened, { columns: featureNames, scale: 3 });
     const scores = vector("Class scores", logits, { columns: cnnClasses });
@@ -94,7 +148,7 @@ const StudioModels = (() => {
         number(activated[channel][row][col]), [], filters),
       view([{ ...featureOutput, region: [poolRow * 2, poolCol * 2, 2] }],
         [point(name + " pooled", pooled[channel], poolRow, poolCol)],
-        "Output cell " + coordinate(poolRow, poolCol) + "\nmax(" + poolValues.join(", ") + ") = " + pooled[channel][poolRow][poolCol], [], filters),
+        "Output cell " + coordinate(poolRow, poolCol) + "\nmax(" + poolPatch.flat().join(", ") + ") = " + poolResult, [], filters),
       view([matrix("Vertical edge pooled", pooled[0], { scale: 3 }), matrix("Horizontal edge pooled", pooled[1], { scale: 3 })],
         [flat], "Read each map row by row. Put the four vertical-edge values first, then the four horizontal-edge values."),
       view([flat], [scores], "For each class\nscore = Σ(weight × feature) + bias",
@@ -105,7 +159,23 @@ const StudioModels = (() => {
         (Math.abs(probabilities[0] - probabilities[1]) < 1e-8 ? "Both classes are equally likely in this example." :
           "Highest probability · " + cnnClasses[probabilities[0] > probabilities[1] ? 0 : 1]))
     ];
-    stages[1].scan = { image: input, kernel, products, output: convolved[channel], response };
+    stages[1].scan = { kind: "convolution", image: input, window: 3, stride: 1,
+      kernel, products, output: convolved[channel], response };
+    stages[2].scan = { kind: "relu", image: convolved[channel], window: 1, stride: 1,
+      patch: [[convolved[channel][row][col]]], output: activated[channel], response: activated[channel][row][col] };
+    stages[3].scan = { kind: "pooling", image: activated[channel], window: 2, stride: 2,
+      patch: poolPatch, output: pooled[channel], response: poolResult };
+    stages[4].trace = () => flattened.map((_, i) => {
+      const mapIndex = Math.floor(i / 4);
+      const row = Math.floor(i % 4 / 2);
+      const col = i % 2;
+      return frame("Fill feature f" + (i + 1), "Copy row " + (row + 1) + ", column " + (col + 1) +
+        " from the " + kernelLabels[mapIndex].toLowerCase() + " map into this vector position.",
+        matrix(kernelLabels[mapIndex] + " map", pooled[mapIndex], { region: [row, col, 1] }),
+        { ...flat, region: [0, i, 1], reveal: i + 1 });
+    });
+    stages[5].trace = () => denseSteps(flat, scores, cnnWeights, bias);
+    stages[6].trace = () => softmaxSteps(scores, stages[6].output[0]);
     for (const [index, maps] of [[1, convolved], [2, activated], [3, pooled]]) {
       stages[index].overview = maps.map(values => matrix("", values, { scale: 3 }));
     }
@@ -127,7 +197,7 @@ const StudioModels = (() => {
     const pre = vector("Hidden scores", hidden, { columns: neurons });
     const activations = vector("Hidden activations", active, { columns: neurons });
     const score = vector("Output logit", [logit]);
-    return [
+    const stages = [
       view([], [inputs], "The XOR target is 1 when exactly one input is 1; otherwise it is 0."),
       view([inputs], [pre], "h₁ = x₁ + x₂\nh₂ = x₁ + x₂ − 1",
         [matrix("Hidden weights", weights, { rows: neurons, columns: features }), vector("Hidden biases", bias, { columns: neurons })]),
@@ -137,6 +207,13 @@ const StudioModels = (() => {
       view([score], [vector("Probability of XOR = 1", [p], { scale: 1, percent: true })],
         "p = 1 / (1 + exp(−" + "(" + number(logit) + ")))\nPredicted label · " + Number(p >= 0.5))
     ];
+    stages[1].trace = () => denseSteps(inputs, pre, weights, bias);
+    stages[2].trace = () => hidden.map((value, i) =>
+      frame("Activate " + neurons[i], "max(0, " + number(value) + ") = " + number(active[i]) + ".",
+        { ...pre, region: [0, i, 1] }, { ...activations, region: [0, i, 1], reveal: i + 1 }));
+    stages[3].trace = () => denseSteps(activations, score, outputWeights, outputBias);
+    stages[4].trace = () => sigmoidSteps(score, stages[4].output[0]);
+    return stages;
   }
 
   const wordValue = { good: 1, neutral: 0, bad: -1 };
@@ -157,7 +234,7 @@ const StudioModels = (() => {
     const tokens = words.map((word, index) => (index + 1) + " · " + word);
     const series = vector("Encoded words", inputs, { columns: words, scale: 1 });
     const output = vector("Sequence logit", [logit]);
-    return [
+    const stages = [
       view([], [series], "good → +1\nneutral → 0\nbad → −1"),
       view([vector("Current token", [inputs[time]], { columns: [words[time]], scale: 1 }),
         vector("Previous hidden state", [states[time]], { scale: 1 })],
@@ -171,6 +248,15 @@ const StudioModels = (() => {
       view([output], [vector("Sentiment probabilities", [1 - p, p], { columns: ["Negative", "Positive"], scale: 1, percent: true })],
         "p(positive) = sigmoid(logit)\np(negative) = 1 − p(positive)")
     ];
+    stages[1].traceCursor = "time";
+    stages[1].trace = () => words.map((word, i) =>
+      frame("Read “" + word + "”", "Combine this word with the previous hidden state, then apply tanh.",
+        vector("Encoded word and previous hidden state", [inputs[i], states[i]], { columns: ["Word", "State"] }),
+        vector("Before tanh", [inputWeight * inputs[i] + recurrentWeight * states[i] + bias]),
+        vector("New hidden state", [states[i + 1]])));
+    stages[2].trace = () => denseSteps(stages[2].input[0], output, [[outputWeight]], [0]);
+    stages[3].trace = () => sigmoidSteps(output, stages[3].output[0]);
+    return stages;
   }
 
   const embeddings = {
@@ -179,11 +265,27 @@ const StudioModels = (() => {
   };
   const positions = [[0.15, 0, 0], [0, 0.15, 0], [0, 0, 0.15]];
   const zero = [0, 0, 0];
-  const normalize = values => {
+  function normalizationStats(values) {
     const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
     const variance = values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / values.length;
+    return { mean, variance };
+  }
+  const normalize = values => {
+    const { mean, variance } = normalizationStats(values);
     return values.map(value => (value - mean) / Math.sqrt(variance + 1e-5));
   };
+  function normalizationSteps(source, residual, output) {
+    const summed = add(source, residual);
+    const { mean, variance } = normalizationStats(summed);
+    return [
+      frame("Add the residual", "Add the layer output and its shortcut input dimension by dimension.",
+        vector("Shortcut input", source), vector("Layer output", residual), vector("Sum", summed)),
+      frame("Measure the sum", "Find the mean and variance across the dimensions of this token.",
+        vector("Sum", summed), vector("Mean and variance", [mean, variance], { columns: ["Mean", "Variance"] })),
+      frame("Normalize the token", "Subtract the mean and divide by √(variance + 0.00001).",
+        vector("Normalized output", output))
+    ];
+  }
   const queryMatrix = [[1.2, 0, 0.1], [0.1, 1.1, 0], [0, 0.2, 0.9]];
   const keyMatrix = [[1.1, 0.1, 0], [0, 1, 0.2], [0.1, 0, 1]];
   const valueMatrix = [[0.75, 0.2, 0], [0.1, 0.85, 0.05], [0, 0.15, 0.85]];
@@ -203,7 +305,8 @@ const StudioModels = (() => {
     const context = attention.map(row => zero.map((_, dim) => dot(row, v.map(value => value[dim]))));
     const projected = context.map(row => dense(row, identity, zero));
     const normalized = x.map((row, i) => normalize(add(row, projected[i])));
-    const hidden = normalized.map(row => dense(row, ffIn, [0, 0, 0, 0]).map(relu));
+    const hiddenScores = normalized.map(row => dense(row, ffIn, [0, 0, 0, 0]));
+    const hidden = hiddenScores.map(row => row.map(relu));
     const ff = hidden.map(row => dense(row, ffOut, zero));
     const encoded = normalized.map((row, i) => normalize(add(row, ff[i])));
     const forWords = (label, values, options = {}) => matrix(label, values, { rows: words, ...options });
@@ -212,14 +315,15 @@ const StudioModels = (() => {
     const normal = forWords("Normalized representations", normalized);
     const ffResult = forWords("Feed-forward result", ff);
     const tokenControls = [control("token", "Query token", words)];
-    return [
+    const inspectToken = [control("token", "Token", words)];
+    const stages = [
       view([], [forWords("Token embeddings", raw)], "Look up the three values assigned to each token in the embedding table.",
         [forWords("Embedding weights (selected tokens)", raw)]),
       view([forWords("Token embeddings", raw), matrix("Fixed position vectors", positions, { rows: ["1", "2", "3"] })],
         [stream], "X = token embedding + position vector"),
       view([stream], [forWords("Queries Q", q), forWords("Keys K", k), forWords("Values V", v)],
         "For each token row x\nq = WQ · x,  k = WK · x,  v = WV · x",
-        [params("Query weights WQ", queryMatrix), params("Key weights WK", keyMatrix), params("Value weights WV", valueMatrix)]),
+        [params("Query weights WQ", queryMatrix), params("Key weights WK", keyMatrix), params("Value weights WV", valueMatrix)], inspectToken),
       view([vector("Query · " + words[token], q[token]), forWords("Keys", k)],
         [forWords("Scores before softmax", scores, { columns: words }),
           forWords("Attention weights", attention, { columns: words, scale: 1, percent: true, region: [token, 0, 1, words.length] })],
@@ -229,13 +333,57 @@ const StudioModels = (() => {
         "Each context is a weighted sum of the value vectors.\nWeighted sums pass through Wₒ, the identity here.",
         [params("Output projection Wₒ", identity)], tokenControls),
       view([stream, forWords("Context vectors", projected)], [normal],
-        "Y = LayerNorm(X + attention output)\nThis example uses a fixed scale of 1 and shift of 0."),
+        "Y = LayerNorm(X + attention output)\nThis example uses a fixed scale of 1 and shift of 0.", [], inspectToken),
       view([normal], [forWords("Hidden activations", hidden), ffResult],
         "hidden = ReLU(W₁ · y)\noutput = W₂ · hidden\nBoth biases are zero in this example.",
-        [params("First projection W₁", ffIn), params("Second projection W₂", ffOut)]),
+        [params("First projection W₁", ffIn), params("Second projection W₂", ffOut)], inspectToken),
       view([normal, ffResult], [forWords("Contextual token representations", encoded)],
-        "Encoder output = LayerNorm(Y + feed-forward output)\nThe encoder returns one vector per token.")
+        "Encoder output = LayerNorm(Y + feed-forward output)\nThe encoder returns one vector per token.", [], inspectToken)
     ];
+    stages[0].trace = () => words.map((word, i) =>
+      frame("Look up “" + word + "”", "Take the row for this word from the fixed embedding table.",
+        forWords("Embedding table", raw, { region: [i, 0, 1, 3] }), vector("Vector for " + word, raw[i])));
+    stages[1].trace = () => words.map((word, i) =>
+      frame("Add position " + (i + 1) + " to “" + word + "”", "Add the token and position vectors dimension by dimension.",
+        vector("Token vector", raw[i]), vector("Position vector", positions[i]), vector("Position-aware vector", x[i])));
+    stages[2].trace = () => [
+      ["Query Q", queryMatrix, q], ["Key K", keyMatrix, k], ["Value V", valueMatrix, v]
+    ].map(([label, weights, projected]) =>
+      frame("Project the " + label.toLowerCase(), "Use this projection matrix on the position-aware vector for “" + words[token] + "”.",
+        vector("Token vector", x[token]), params(label + " weights", weights), vector(label, projected[token])));
+    stages[3].trace = () => [
+      ...words.map((word, i) =>
+        frame("Compare “" + words[token] + "” with “" + word + "”", "Take the query–key dot product, then divide by √3.",
+          vector("Query", q[token]), vector("Key", k[i]), vector("Scaled score", [scores[token][i]]))),
+      ...softmaxSteps(vector("Scaled scores", scores[token], { columns: words }),
+        vector("Attention weights", attention[token], { columns: words, percent: true, scale: 1 }))
+    ];
+    stages[4].trace = () => {
+      let sum = zero;
+      return [
+        ...words.map((word, i) => {
+          const weight = attention[token][i];
+          const contribution = v[i].map(value => value * weight);
+          sum = add(sum, contribution);
+          return frame("Mix in “" + word + "”", "Scale this value vector by its attention weight and add it to the context so far.",
+            vector("Attention weight", [weight], { percent: true, scale: 1 }),
+            vector("Weighted contribution", contribution), vector("Context so far", sum));
+        }),
+        frame("Project the context", "The output projection is the identity in this example, so the vector keeps its values.",
+          vector("Combined context", context[token]), vector("Projected context", projected[token]))
+      ];
+    };
+    stages[5].trace = () => normalizationSteps(x[token], projected[token], normalized[token]);
+    stages[6].trace = () => [
+      frame("Expand the token vector", "The first dense projection expands three dimensions to four.",
+        vector("Token vector", normalized[token]), vector("First projection", hiddenScores[token])),
+      frame("Apply ReLU", "Each negative hidden score becomes zero.",
+        vector("Before ReLU", hiddenScores[token]), vector("After ReLU", hidden[token])),
+      frame("Project back to three dimensions", "The second dense projection produces the feed-forward output.",
+        vector("Feed-forward output", ff[token]))
+    ];
+    stages[7].trace = () => normalizationSteps(normalized[token], ff[token], encoded[token]);
+    return stages;
   }
 
   return {

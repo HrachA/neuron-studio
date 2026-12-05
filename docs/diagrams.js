@@ -79,27 +79,6 @@ const StudioDiagrams = (() => {
     return figure;
   }
 
-  function activation(detail, row, col, pooling) {
-    const input = detail.input[0];
-    const output = detail.output[0].values[row][col];
-    const frame = element("div", "component-visual activation-visual");
-    const inputs = element("div", "activation-cells");
-    const region = pooling ? input.region : [row, col, 1];
-    const [y, x, size] = region;
-    for (const values of input.values.slice(y, y + size)) {
-      for (const value of values.slice(x, x + size)) {
-        const cell = element("span", "activation-value", formatValue(value));
-        if (pooling && value === output) cell.dataset.winner = "";
-        inputs.append(cell);
-      }
-    }
-    const arrow = element("span", "visual-arrow", "→");
-    arrow.setAttribute("aria-hidden", "true");
-    frame.append(inputs, element("span", "visual-operation", pooling ? "Take the maximum" : "max(0, x)"),
-      arrow, element("strong", "activation-value", formatValue(output)));
-    return frame;
-  }
-
   function probabilities(block) {
     const visual = element("div", "component-visual magnitude-plot");
     block.values[0].forEach((value, index) => {
@@ -172,8 +151,7 @@ const StudioDiagrams = (() => {
   }
 
   function component(detail, state, name, onTime) {
-    const { model, stage, row, col, time, token } = state;
-    if (model === "cnn" && (stage === 2 || stage === 3)) return activation(detail, row, col, stage === 3);
+    const { model, stage, time, token } = state;
     if (model === "mlp" && (stage === 1 || stage === 3)) return dense(detail);
     if (model === "rnn" && stage === 1) return recurrence(detail, time, onTime);
     if (model === "transformer" && stage === 3) {

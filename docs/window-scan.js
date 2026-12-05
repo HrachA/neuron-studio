@@ -1,0 +1,160 @@
+"use strict";
+
+function createWindowScan(data, onSelect) {
+  const { image, window: size, output, kernel } = data;
+  const convolution = data.kind === "convolution";
+  const pooling = data.kind === "pooling";
+  const title = convolution ? "Convolution" : pooling ? "Max pooling" : "ReLU";
+  const node = element("section", "window-scan");
+  node.dataset.operation = data.kind;
+  node.setAttribute("aria-label", "Animated " + title);
+  const summary = convolution ?
+    "The filter moves left to right across each row. Select a feature map cell to jump to it." :
+    pooling ? "The 2 × 2 window moves two cells at a time. The outlined maximum is copied to the output." :
+      "ReLU visits one cell at a time. Watch negative inputs turn into zero.";
+  const boards = element("div", "scan-figures");
+  const math = element("div", "scan-work");
+  const work = element("div", "scan-calculation");
+  const result = element("div", "scan-result");
+  const score = element("strong", "scan-score");
+  result.append(element("span", "", convolution ? "Sum of products" : pooling ? "Maximum copied" : "ReLU output"), score);
+  math.append(work, result);
+
+  function grid(className, width) {
+    const result = element("div", "scan-grid " + className);
+    result.style.setProperty("--columns", width);
+    return result;
+  }
+
+  function figure(label, dimensions, content) {
+    const result = element("figure", "scan-figure");
+    const caption = element("figcaption");
+    caption.append(element("strong", "", label));
+    if (dimensions) caption.append(element("span", "", dimensions));
+    result.append(caption, content);
+    return result;
+  }
+
+  const shape = values => values.length + " × " + values[0].length;
+  const inputLabel = convolution ? "Input image" : pooling ? "ReLU activations" : "Convolution responses";
+  const source = grid("scan-image", image[0].length);
+  source.setAttribute("role", "img");
+  const scale = Math.max(1, ...image.flat().map(Math.abs));
+  const sourcePixels = image.flat().map(value => {
+    const cell = element("span", "scan-pixel", formatValue(value));
+    if (convolution) cell.dataset.pixel = value;
+    else {
+      cell.dataset.sign = value < 0 ? "negative" : "positive";
+      cell.style.setProperty("--strength", (8 + 60 * Math.abs(value) / scale) + "%");
+    }
+    source.append(cell);
+    return cell;
+  });
+  const overlay = grid("filter-overlay", size);
+  overlay.setAttribute("aria-hidden", "true");
+  source.style.setProperty("--filter-width", (size / image[0].length * 100) + "%");
+  source.style.setProperty("--filter-height", (size / image.length * 100) + "%");
+  source.append(overlay);
+  boards.append(figure(inputLabel, shape(image), source));
+
+  const windowGrid = grid("scan-weights", size);
+  const windowCells = Array.from({ length: size ** 2 }, (_, index) => {
+    const cell = element("span", "scan-cell");
+    windowGrid.append(cell);
+    if (convolution) {
+      const weight = kernel.flat()[index];
+      cell.textContent = formatValue(weight);
+      cell.dataset.sign = weight < 0 ? "negative" : "positive";
+      overlay.append(element("span", "scan-weight-badge", formatValue(weight)));
+    }
+    return cell;
+  });
+  boards.append(figure(convolution ? "Filter weights" : pooling ? "Window values" : "Current response",
+    size + " × " + size, windowGrid));
+
+  const feature = grid("scan-output", output[0].length);
+  const outputCells = output.flatMap((values, row) => values.map((_, col) => {
+    const button = element("button", "scan-cell scan-output-cell");
+    button.type = "button";
+    button.dataset.cell = row + "-" + col;
+    button.addEventListener("click", () => onSelect(row, col));
+    feature.append(button);
+    return button;
+  }));
+  boards.append(figure(convolution ? "Feature map" : pooling ? "Pooled map" : "ReLU output", shape(output), feature));
+
+  const productCells = [];
+  const equation = element("p", "scan-equation");
+  const selectionNote = element("p", "scan-selection");
+  if (convolution) {
+    const products = grid("scan-products", size);
+    for (let i = 0; i < size ** 2; i++) {
+      const tile = element("span", "scan-product");
+      const operands = element("span", "product-operands");
+      const value = element("strong", "product-value");
+      tile.append(operands, value);
+      products.append(tile);
+      productCells.push({ operands, value });
+    }
+    work.append(figure("Pixel × weight", "Pairwise products", products));
+  } else {
+    work.append(equation);
+    if (pooling) work.append(selectionNote);
+  }
+  node.append(element("p", "scan-instruction", summary), boards, math);
+
+  function update(frame, row, col) {
+    const width = output[0].length;
+    const position = row * width + col;
+    const sourceRow = row * frame.stride;
+    const sourceCol = col * frame.stride;
+    const shift = 100 / size;
+    overlay.style.transform = "translate(" + (sourceCol * shift) + "%, " + (sourceRow * shift) + "%)";
+    source.setAttribute("aria-label", inputLabel + ", " + shape(image) + ". Window starts at row " +
+      (sourceRow + 1) + ", column " + (sourceCol + 1) + ".");
+
+    output.flat().forEach((value, index) => {
+      const button = outputCells[index];
+      const revealed = index <= position;
+      const text = formatValue(value);
+      button.textContent = revealed ? text : "·";
+      button.dataset.sign = value < 0 ? "negative" : "positive";
+      button.toggleAttribute("data-pending", !revealed);
+      button.setAttribute("aria-label", "Output cell " + (Math.floor(index / width) + 1) +
+        ", " + (index % width + 1) + (revealed ? ", value " + text : ", not yet calculated"));
+      button.setAttribute("aria-pressed", index === position);
+    });
+
+    if (convolution) {
+      frame.products.forEach((values, y) => values.forEach((value, x) => {
+        const pair = productCells[y * size + x];
+        pair.operands.textContent = image[sourceRow + y][sourceCol + x] + " × " + formatValue(kernel[y][x]);
+        pair.value.textContent = formatValue(value);
+        pair.value.dataset.sign = value < 0 ? "negative" : "positive";
+      }));
+    } else {
+      const values = frame.patch.flat();
+      const winner = pooling ? values.indexOf(frame.response) : -1;
+      windowCells.forEach((cell, index) => {
+        cell.textContent = formatValue(values[index]);
+        cell.dataset.sign = values[index] < 0 ? "negative" : "positive";
+        cell.toggleAttribute("data-winner", index === winner);
+        cell.toggleAttribute("data-tie", pooling && index !== winner && values[index] === frame.response);
+      });
+      if (pooling) {
+        const winnerRow = sourceRow + Math.floor(winner / size);
+        const winnerCol = sourceCol + winner % size;
+        sourcePixels.forEach((cell, index) =>
+          cell.toggleAttribute("data-winner", index === winnerRow * image[0].length + winnerCol));
+        const tied = values.filter(value => value === frame.response).length;
+        selectionNote.textContent = "Picked row " + (winnerRow + 1) + ", column " + (winnerCol + 1) + "." +
+          (tied > 1 ? " " + tied + " values tie for the maximum. The first is shown." : "");
+      }
+      const operands = (pooling ? values : [0, values[0]]).map(value => formatValue(value));
+      equation.textContent = "max(" + operands.join(", ") + ") = " + formatValue(frame.response);
+    }
+    score.textContent = formatValue(frame.response);
+  }
+
+  return { node, update };
+}

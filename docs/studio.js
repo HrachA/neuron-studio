@@ -26,8 +26,7 @@ function icon(name) {
 
 const architectureButtons = new Map();
 let stageButtons = [];
-let scanView = null;
-let scanTimer = null;
+let layerPlayback = null;
 
 function setArchitecture(key) {
   if (state.model === key) return;
@@ -57,9 +56,8 @@ function setArchitecture(key) {
 }
 
 function loadExample(index) {
-  stopScan();
   state.input = structuredClone(StudioModels[state.model].examples[index].data);
-  state.time = state.model === "rnn" ? state.input.length - 1 : 0;
+  state.time = 0;
   if (state.model === "cnn") {
     state.row = 0;
     state.col = 0;
@@ -68,7 +66,6 @@ function loadExample(index) {
 
 function setStage(index) {
   if (state.stage === index) return;
-  stopScan();
   state.stage = index;
   state.row = 0;
   state.col = 0;
@@ -88,53 +85,32 @@ function formatValue(value, percent) {
   return Number(scaled.toFixed(1)) + "%";
 }
 
-function stopScan() {
-  clearInterval(scanTimer);
-  scanTimer = null;
-}
-
-function renderScanFrame() {
-  const detail = StudioModels.cnn.forward(state.input, state)[1];
-  scanView.update(detail.scan, state.row, state.col, scanTimer !== null);
-  $("layer-calculation").textContent = detail.math;
-  return detail.scan.response;
-}
-
-function focusScanCell(row, col) {
-  stopScan();
-  state.row = row;
-  state.col = col;
-  const value = renderScanFrame();
-  announce("Output cell " + (row + 1) + ", " + (col + 1) + ". Value " + formatValue(value) + ".");
-}
-
-function scanAt(index) {
-  return [Math.floor(index / scanView.columns), index % scanView.columns];
-}
-
-function scanPosition() {
-  return state.row * scanView.columns + state.col;
-}
-
-function stepScan(delta) {
-  const index = scanPosition() + delta;
-  if (index >= 0 && index < scanView.cellCount) focusScanCell(...scanAt(index));
-}
-
-function playScan() {
-  if (scanTimer !== null) {
-    stopScan();
-  } else {
-    const last = scanView.cellCount - 1;
-    if (scanPosition() === last) [state.row, state.col] = [0, 0];
-    scanTimer = setInterval(() => {
-      const index = scanPosition() + 1;
-      [state.row, state.col] = scanAt(index);
-      if (index === last) stopScan();
-      renderScanFrame();
-    }, 780);
-  }
-  renderScanFrame();
+function mountWindowScan(detail) {
+  const { output, kind } = detail.scan;
+  const cols = output[0].length;
+  const count = output.length * cols;
+  const scan = createWindowScan(detail.scan, (row, col) => layerPlayback.select(row * cols + col));
+  layerPlayback = createPlayback({
+    count,
+    unit: "cell",
+    delay: kind === "pooling" ? 1250 : 850,
+    describe: position => "Cell " + (position + 1) + " of " + count + " · row " +
+      (Math.floor(position / cols) + 1) + ", column " + (position % cols + 1),
+    onFrame(position) {
+      state.row = Math.floor(position / cols);
+      state.col = position % cols;
+      const current = StudioModels.cnn.forward(state.input, state)[state.stage];
+      scan.update(current.scan, state.row, state.col);
+      $("layer-calculation").textContent = current.math;
+    },
+    announceFrame() {
+      announce("Output cell " + (state.row + 1) + ", " + (state.col + 1) + ". Value " +
+        formatValue(output[state.row][state.col]) + ".");
+    }
+  });
+  scan.node.prepend(layerPlayback.node);
+  matrices.replaceChildren(scan.node);
+  layerPlayback.show();
 }
 
 function makeMatrix(block) {
@@ -170,31 +146,29 @@ function makeMatrix(block) {
       const [regionRow, regionCol, height, width = height] = block.region ?? [-1, -1, 0, 0];
       const selected = row >= regionRow && row < regionRow + height && col >= regionCol && col < regionCol + width;
       const text = formatValue(value, block.percent);
-      const tile = element(block.cells ? "button" : "span", "tile", text);
+      const pending = block.reveal !== undefined && row * ncols + col >= block.reveal;
+      const tile = element(block.cells === "pixel" ? "button" : "span", "tile", pending ? "·" : text);
       tile.dataset.sign = value < 0 ? "negative" : "positive";
       tile.style.setProperty("--strength", (intensity * 60 + 5) + "%");
-      tile.title = (block.percent ? (value * 100).toPrecision(7) + "%" : Number(value.toPrecision(8)).toString());
+      if (pending) {
+        tile.dataset.pending = "";
+        tile.setAttribute("aria-label", "Not yet copied");
+      } else {
+        tile.title = block.percent ? (value * 100).toPrecision(7) + "%" : Number(value.toPrecision(8)).toString();
+      }
       if (selected) tile.dataset.selected = "";
-      if (block.cells) {
-        const editing = block.cells === "pixel";
+      if (block.cells === "pixel") {
         tile.type = "button";
         tile.dataset.cell = row + "-" + col;
-        tile.setAttribute("aria-label", (editing ? "Pixel " : "Output cell ") +
-          (row + 1) + ", " + (col + 1) + ": " + text);
-        tile.setAttribute("aria-pressed", editing ? value === 1 : selected);
+        tile.setAttribute("aria-label", "Pixel " + (row + 1) + ", " + (col + 1) + ": " + text);
+        tile.setAttribute("aria-pressed", value === 1);
         tile.addEventListener("click", () => {
-          if (editing) {
-            state.input[row][col] = 1 - value;
-            exampleSelect.value = "";
-          } else {
-            state.row = row;
-            state.col = col;
-          }
+          state.input[row][col] = 1 - value;
+          exampleSelect.value = "";
           render();
           const replacement = matrices.querySelector('[data-cell="' + row + "-" + col + '"]');
           replacement?.focus({ preventScroll: true });
-          announce(editing ? "Pixel " + (row + 1) + ", " + (col + 1) + " changed to " + (1 - value) + "." :
-            "Selected output " + (row + 1) + ", " + (col + 1) + ". Value " + text + ".");
+          announce("Pixel " + (row + 1) + ", " + (col + 1) + " changed to " + (1 - value) + ".");
         });
       } else if (selected) {
         const label = element("span", "visually-hidden", " Highlighted.");
@@ -216,7 +190,7 @@ function renderGroup(title, blocks, empty) {
   return group;
 }
 
-function renderControls(controls) {
+function renderControls({ controls, traceCursor }) {
   const focused = document.activeElement?.id;
   layerControls.replaceChildren(...controls.map(({ name, label, options }) => {
     const wrapper = element("label", "layer-control", label);
@@ -225,12 +199,11 @@ function renderControls(controls) {
     select.replaceChildren(...options.map((option, i) => new Option(option, i)));
     select.value = state[name];
     select.addEventListener("change", () => {
-      state[name] = Number(select.value);
-      if (scanView) {
-        stopScan();
-        state.row = 0;
-        state.col = 0;
-      }
+      const index = Number(select.value);
+      if (name === traceCursor && layerPlayback) return layerPlayback.select(index);
+      state[name] = index;
+      state.row = 0;
+      state.col = 0;
       render();
     });
     wrapper.append(select);
@@ -239,17 +212,7 @@ function renderControls(controls) {
   if (focused?.startsWith("control-")) $(focused)?.focus({ preventScroll: true });
 }
 
-function renderValues(detail, lesson) {
-  if (detail.scan) {
-    if (!scanView) {
-      scanView = createConvolutionScan(detail.scan, { play: playScan, step: stepScan, select: focusScanCell });
-      matrices.replaceChildren(scanView.node);
-    }
-    scanView.update(detail.scan, state.row, state.col, scanTimer !== null);
-    return;
-  }
-  scanView = null;
-
+function renderLayerData(content, detail, lesson) {
   const data = element("div", "data");
   const input = renderGroup("Input", detail.input, "Start of the network.");
   const output = renderGroup("Output", detail.output);
@@ -261,16 +224,57 @@ function renderValues(detail, lesson) {
     custom.disabled = true;
     exampleSelect.append(custom);
   }
-  const interactive = detail.output.find(block => block.cells);
-  const hint = interactive && element("p", "value-hint", interactive.cells === "pixel" ?
-    "Select a pixel to switch between dark and bright." : "Select an output cell to trace the input that produced it.");
-  const diagram = StudioDiagrams.component(detail, state, lesson.name, time => {
-    state.time = time;
-    render();
-    matrices.querySelector('[data-time="' + time + '"]').focus({ preventScroll: true });
-    announce("Time step " + (time + 1) + " selected.");
+  const hint = detail.output.some(block => block.cells === "pixel") &&
+    element("p", "value-hint", "Select a pixel to switch between dark and bright.");
+  const diagram = StudioDiagrams.component(detail, state, lesson.name, time => layerPlayback.select(time));
+  const focusTime = document.activeElement?.dataset.time;
+  content.replaceChildren(diagram, ...(hint ? [hint] : []), data, weights);
+  if (focusTime !== undefined) content.querySelector('[data-time="' + focusTime + '"]')?.focus({ preventScroll: true });
+}
+
+function mountTrace(detail, lesson, content) {
+  const timeline = element("section", "trace-player");
+  timeline.setAttribute("aria-label", lesson.name + " playback");
+  const display = element("div", "trace-display");
+  const frames = detail.trace();
+  const cursor = detail.traceCursor;
+  layerPlayback = createPlayback({
+    count: frames.length,
+    initial: cursor ? state[cursor] : 0,
+    onFrame(index) {
+      const { title, description, blocks } = frames[index];
+      const card = element("div", "trace-frame");
+      const values = element("div", "trace-values");
+      values.append(...blocks.map(makeMatrix));
+      card.append(element("h4", "", title), element("p", "", description), values);
+      display.replaceChildren(card);
+      if (cursor && state[cursor] !== index) {
+        state[cursor] = index;
+        const current = StudioModels[state.model].forward(state.input, state)[state.stage];
+        renderLayerData(content, current, lesson);
+        $("layer-calculation").textContent = current.math;
+        const select = $("control-" + cursor);
+        if (select) select.value = index;
+      }
+    },
+    announceFrame(index) {
+      announce("Step " + (index + 1) + ". " + frames[index].title + ".");
+    }
   });
-  matrices.replaceChildren(diagram, ...(hint ? [hint] : []), data, weights);
+  timeline.append(layerPlayback.node, display);
+  matrices.replaceChildren(timeline, content);
+  layerPlayback.show();
+}
+
+function renderValues(detail, lesson) {
+  layerPlayback?.stop();
+  layerPlayback = null;
+  if (detail.scan) return mountWindowScan(detail);
+
+  const content = element("div");
+  renderLayerData(content, detail, lesson);
+  if (detail.trace) mountTrace(detail, lesson, content);
+  else matrices.replaceChildren(content);
 }
 
 function render() {
@@ -280,7 +284,7 @@ function render() {
   const lesson = architecture.layers[state.stage];
   renderValues(detail, lesson);
   StudioDiagrams.updateOverview(stageButtons, stages, state.model);
-  renderControls(detail.controls);
+  renderControls(detail);
   $("values-title").textContent = lesson.name + " values";
   $("layer-title").textContent = lesson.name;
   $("layer-description").textContent = lesson.description;

@@ -105,6 +105,13 @@ const StudioModels = (() => {
     return grid.slice(row, row + size).map(values => values.slice(col, col + size));
   }
 
+  function zeroPad(grid, padding) {
+    if (padding === 0) return grid;
+    return Array.from({ length: grid.length + 2 * padding }, (_, row) =>
+      Array.from({ length: grid[0].length + 2 * padding }, (_, col) =>
+        grid[row - padding]?.[col - padding] ?? 0));
+  }
+
   function windows(grid, size, stride, calculate) {
     const rows = Math.floor((grid.length - size) / stride) + 1;
     const cols = Math.floor((grid[0].length - size) / stride) + 1;
@@ -113,14 +120,16 @@ const StudioModels = (() => {
   }
 
   function cnn(input, state) {
-    const { filterSize = 3, poolStride = 2 } = state.settings ?? {};
+    const { filterSize = 3, convStride = 1, padding = 0, poolStride = 2 } = state.settings ?? {};
+    const padded = zeroPad(input, padding);
     const kernels = edgeKernels(filterSize);
     const convolved = kernels.map(kernel => {
       const weights = kernel.flat();
-      return windows(input, filterSize, 1, window => dot(window, weights));
+      return windows(padded, filterSize, convStride, window => dot(window, weights));
     });
     const activated = convolved.map(channel => channel.map(row => row.map(relu)));
-    const pooled = activated.map(channel => windows(channel, poolWindow, poolStride, window => Math.max(...window)));
+    const poolingSize = Math.min(poolWindow, activated[0].length, activated[0][0].length);
+    const pooled = activated.map(channel => windows(channel, poolingSize, poolStride, window => Math.max(...window)));
     const flattened = pooled.flat(2);
     const poolWidth = pooled[0][0].length;
     const mapLength = pooled[0].length * poolWidth;
@@ -142,14 +151,16 @@ const StudioModels = (() => {
     const point = (label, values, r = row, c = col) =>
       matrix(label, values, { scale: responseScale, region: [r, c, 1] });
     const location = coordinate(row, col);
-    const pixelPatch = patch(input, row, col, filterSize);
+    const sourceRow = row * convStride;
+    const sourceCol = col * convStride;
+    const pixelPatch = patch(padded, sourceRow, sourceCol, filterSize);
     const products = pixelPatch.map((values, y) => values.map((pixel, x) => pixel * kernel[y][x]));
     const response = convolved[channel][row][col];
     const poolRow = Math.min(row, pooled[channel].length - 1);
     const poolCol = Math.min(col, poolWidth - 1);
-    const poolPatch = patch(activated[channel], poolRow * poolStride, poolCol * poolStride, poolWindow);
+    const poolPatch = patch(activated[channel], poolRow * poolStride, poolCol * poolStride, poolingSize);
     const poolResult = pooled[channel][poolRow][poolCol];
-    const unusedBorder = convolved[channel][0].length > (poolWidth - 1) * poolStride + poolWindow;
+    const unusedBorder = convolved[channel][0].length > (poolWidth - 1) * poolStride + poolingSize;
     const featureNames = flattened.map((_, index) => "f" + (index + 1));
     const flat = vector("Features", flattened, { columns: featureNames, scale: responseScale });
     const scores = vector("Class scores", logits, { columns: cnnClasses });
@@ -157,14 +168,15 @@ const StudioModels = (() => {
     const stages = [
       view([], [matrix("Grayscale pixels", input, { scale: 1, cells: "pixel" })],
         "Each pixel is 0 (dark) or 1 (bright). Click a pixel to change it, then inspect a later layer."),
-      view([matrix("Grayscale pixels", input, { scale: 1, region: [row, col, filterSize] })],
+      view([matrix(padding ? "Zero-padded pixels" : "Grayscale pixels", padded,
+        { scale: 1, region: [sourceRow, sourceCol, filterSize] })],
         [point(name + " response", convolved[channel])],
         "Output cell " + location + "\n" + equation(pixelPatch.flat().map((value, i) => product(value, kernelWeights[i])), response),
         [matrix(name + " kernel", kernel, { scale: 1 })], filters),
       view([{ ...featureInput, region: [row, col, 1] }], [point(name + " activation", activated[channel])],
         "Output cell " + location + "\nmax(0, " + number(convolved[channel][row][col]) + ") = " +
         number(activated[channel][row][col]), [], filters),
-      view([{ ...featureOutput, region: [poolRow * poolStride, poolCol * poolStride, poolWindow] }],
+      view([{ ...featureOutput, region: [poolRow * poolStride, poolCol * poolStride, poolingSize] }],
         [point(name + " pooled", pooled[channel], poolRow, poolCol)],
         "Output cell " + coordinate(poolRow, poolCol) + "\nmax(" + poolPatch.flat().join(", ") + ") = " + poolResult, [], filters),
       view([matrix("Vertical edge pooled", pooled[0], { scale: responseScale }),
@@ -180,16 +192,20 @@ const StudioModels = (() => {
         (Math.abs(probabilities[0] - probabilities[1]) < 1e-8 ? "Both classes are equally likely in this example." :
           "Highest probability · " + cnnClasses[probabilities[0] > probabilities[1] ? 0 : 1]))
     ];
-    stages[1].description = "Slide a " + filterSize + " × " + filterSize +
-      " filter one pixel at a time without padding. Multiply the matching pixels and weights, then add the products.";
-    stages[1].scan = { kind: "convolution", image: input, window: filterSize, stride: 1,
-      kernel, products, output: convolved[channel], response };
+    stages[1].description = "Slide a " + filterSize + " × " + filterSize + " filter with stride " + convStride +
+      (padding ? " over the input with " + padding + (padding === 1 ? " pixel" : " pixels") +
+        " of zero padding on each side." : " across the original image.") +
+      " Each feature-map cell is the sum of the pixel–weight products from one position.";
+    stages[1].scan = { kind: "convolution", image: padded, window: filterSize, stride: convStride,
+      padding, kernel, products, output: convolved[channel], response };
     stages[2].scan = { kind: "relu", image: convolved[channel], window: 1, stride: 1,
       patch: [[convolved[channel][row][col]]], output: activated[channel], response: activated[channel][row][col] };
-    stages[3].description = "Take the largest value in each 2 × 2 window. With stride " + poolStride +
+    stages[3].description = poolingSize === 1 ?
+      "The feature map has only one cell. A 1 × 1 pooling window passes that value through." :
+      "Take the largest value in each 2 × 2 window. With stride " + poolStride +
       (poolStride === 1 ? ", adjacent windows overlap." : ", adjacent windows do not overlap.") +
       (unusedBorder ? " The last row and column are skipped because they fall outside the full windows." : "");
-    stages[3].scan = { kind: "pooling", image: activated[channel], window: poolWindow, stride: poolStride,
+    stages[3].scan = { kind: "pooling", image: activated[channel], window: poolingSize, stride: poolStride,
       patch: poolPatch, output: pooled[channel], response: poolResult };
     stages[4].trace = () => flattened.map((_, i) => {
       const mapIndex = Math.floor(i / mapLength);
@@ -444,6 +460,8 @@ const StudioModels = (() => {
       initial: 1,
       settings: [
         setting("filterSize", "Filter size", 3, filterSizes.map(size => [size, size + " × " + size])),
+        setting("convStride", "Convolution stride", 1, [[1, "1 pixel"], [2, "2 pixels"]]),
+        setting("padding", "Zero padding", 0, [[0, "None"], [1, "1 pixel per side"], [2, "2 pixels per side"]]),
         setting("poolStride", "Pooling stride", 2, [[1, "1 pixel"], [2, "2 pixels"]])
       ],
       examples: [

@@ -1,18 +1,22 @@
 "use strict";
 
 function createWindowScan(data, onSelect) {
-  const { image, window: size, output, kernel } = data;
+  const { image, window: size, output, kernel, padding = 0, stride } = data;
   const convolution = data.kind === "convolution";
   const pooling = data.kind === "pooling";
   const title = convolution ? "Convolution" : pooling ? "Max pooling" : "ReLU";
   const node = element("section", "window-scan");
   node.dataset.operation = data.kind;
   node.dataset.window = size;
+  node.toggleAttribute("data-padded", padding > 0);
+  node.toggleAttribute("data-wide", image[0].length > 7 || output[0].length > 7);
   node.setAttribute("aria-label", "Animated " + title);
+  const moveBy = stride === 1 ? "one cell" : stride + " cells";
+  const poolingSummary = size === 1 ? "The 1 × 1 window copies the only value to the output." :
+    "The 2 × 2 window moves " + moveBy + " at a time. The outlined maximum is copied to the output.";
   const summary = convolution ?
-    "The filter moves left to right across each row. Select a feature map cell to jump to it." :
-    pooling ? "The 2 × 2 window moves " + (data.stride === 1 ? "one cell" : data.stride + " cells") +
-      " at a time. The outlined maximum is copied to the output." :
+    "The filter moves " + moveBy + " per step, across each row and down to the next. Select an output cell to jump to it." :
+    pooling ? poolingSummary :
       "ReLU visits one cell at a time. Watch negative inputs turn into zero.";
   const boards = element("div", "scan-figures");
   const math = element("div", "scan-work");
@@ -38,14 +42,20 @@ function createWindowScan(data, onSelect) {
   }
 
   const shape = values => values.length + " × " + values[0].length;
-  const inputLabel = convolution ? "Input image" : pooling ? "ReLU activations" : "Convolution responses";
+  const inputLabel = convolution ? (padding ? "Padded input" : "Input image") :
+    pooling ? "ReLU activations" : "Convolution responses";
   const source = grid("scan-image", image[0].length);
   source.setAttribute("role", "img");
   const scale = Math.max(1, ...image.flat().map(Math.abs));
-  const sourcePixels = image.flat().map(value => {
+  const sourcePixels = image.flat().map((value, index) => {
     const cell = element("span", "scan-pixel", formatValue(value));
-    if (convolution) cell.dataset.pixel = value;
-    else {
+    if (convolution) {
+      const row = Math.floor(index / image[0].length);
+      const col = index % image[0].length;
+      cell.dataset.pixel = value;
+      cell.toggleAttribute("data-padding", row < padding || row >= image.length - padding ||
+        col < padding || col >= image[0].length - padding);
+    } else {
       cell.dataset.sign = value < 0 ? "negative" : "positive";
       cell.style.setProperty("--strength", (8 + 60 * Math.abs(value) / scale) + "%");
     }
@@ -57,7 +67,11 @@ function createWindowScan(data, onSelect) {
   source.style.setProperty("--filter-width", (size / image[0].length * 100) + "%");
   source.style.setProperty("--filter-height", (size / image.length * 100) + "%");
   source.append(overlay);
-  boards.append(figure(inputLabel, shape(image), source));
+  const inputFigure = figure(inputLabel, shape(image), source);
+  const origin = element("p", "scan-origin");
+  if (padding) inputFigure.append(element("p", "padding-key", "Added zeros"));
+  if (convolution) inputFigure.append(origin);
+  boards.append(inputFigure);
 
   const windowGrid = grid("scan-weights", size);
   const weights = kernel?.flat();
@@ -104,15 +118,31 @@ function createWindowScan(data, onSelect) {
     work.append(equation);
     if (pooling) work.append(selectionNote);
   }
-  node.append(element("p", "scan-instruction", summary), boards, math);
+  node.append(element("p", "scan-instruction", summary));
+  if (convolution) {
+    const sizing = element("div", "scan-sizing");
+    const originalWidth = image[0].length - 2 * padding;
+    const featureWidth = output[0].length;
+    sizing.append(element("strong", "", "Feature map " + shape(output)),
+      element("span", "", "⌊(" + originalWidth + " + 2 × " + padding + " − " + size +
+        ") ÷ " + stride + "⌋ + 1 = " + featureWidth + " per side"));
+    node.append(sizing);
+  }
+  node.append(boards, math);
 
+  let previousRow = 0;
+  let previousCol = 0;
   function update(frame, row, col) {
     const width = output[0].length;
     const position = row * width + col;
     const sourceRow = row * frame.stride;
     const sourceCol = col * frame.stride;
     const shift = 100 / size;
+    overlay.toggleAttribute("data-row-jump", row !== previousRow && col !== previousCol);
     overlay.style.transform = "translate(" + (sourceCol * shift) + "%, " + (sourceRow * shift) + "%)";
+    previousRow = row;
+    previousCol = col;
+    if (convolution) origin.textContent = "Starts at row " + (sourceRow + 1) + ", column " + (sourceCol + 1);
     source.setAttribute("aria-label", inputLabel + ", " + shape(image) + ". Window starts at row " +
       (sourceRow + 1) + ", column " + (sourceCol + 1) + ".");
 

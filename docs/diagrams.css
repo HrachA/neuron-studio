@@ -25,6 +25,7 @@
 .miniature-cell[data-negative] { background: color-mix(in srgb, #2e8d7b var(--tint), #f4edf9); }
 .miniature-cell[data-highlighted] { outline: 1px solid #6a42c5; outline-offset: 1px; }
 .stage-figure .miniature-grid { --mini-cell: 5px; gap: 1px; }
+.stage-figure .miniature-grid[data-compact] { --mini-cell: 3px; }
 .miniature-neurons { --mini-cell: 11px; border: none; background: transparent; gap: 6px; }
 .miniature-neurons .miniature-cell { border: 1px solid #8c70c8; border-radius: 50%; }
 .miniature-probabilities .miniature-cell, .miniature-vector .miniature-cell { height: calc(var(--mini-cell, 6px) * 1.45); }
@@ -74,6 +75,11 @@
 .scan-toolbar [aria-disabled="true"] { opacity: .46; cursor: default; }
 .scan-progress { min-width: 15ch; color: #57486b; font: .79rem/1.3 var(--mono); }
 .scan-instruction { margin: 8px 0 11px; color: var(--muted); font-size: .86rem; }
+.scan-sizing { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; margin-bottom: 12px; padding: 6px 9px; color: #4f386d; background: #f1eafa; border: 1px solid #e7dcf3; border-radius: 6px; font-size: .84rem; }
+.scan-sizing span, .scan-origin { font: .77rem/1.4 var(--mono); }
+.scan-origin, .padding-key { margin-top: 4px; color: #625571; }
+.padding-key { display: flex; gap: 5px; align-items: center; font-size: .78rem; }
+.padding-key::before { content: ""; width: 10px; height: 10px; flex: none; border: 1px dashed #498579; border-radius: 2px; background: #dcf2ec; }
 .scan-figures { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, .8fr) minmax(0, 1fr); gap: clamp(7px, 1.1vw, 16px); align-items: start; }
 .scan-figure { min-width: 0; margin: 0; }
 .scan-figure figcaption { display: flex; align-items: baseline; justify-content: space-between; gap: 4px; flex-wrap: wrap; margin-bottom: 5px; line-height: 1.25; }
@@ -83,6 +89,7 @@
 .scan-image { width: min(100%, 210px); background: #ede4f6; border: 1px solid #ddd1ec; border-radius: 5px; }
 .scan-pixel, .scan-cell { display: grid; place-items: center; aspect-ratio: 1; padding: 0; border: 1px solid #fff; border-radius: 3px; background: #eae0f9; color: #402b64; font: 660 clamp(.68rem, 1.2vw, .94rem)/1 var(--mono); }
 .scan-pixel[data-pixel="1"] { background: #b397e3; color: #261643; }
+.scan-pixel[data-padding] { background: #dcf2ec; color: #315e54; outline: 1px dashed #81afa4; outline-offset: -2px; }
 .scan-pixel[data-sign] { background: color-mix(in srgb, #b99ce9 var(--strength), #faf8ff); }
 .scan-pixel[data-sign="negative"] { background: color-mix(in srgb, #85c8b8 var(--strength), #f4fbf9); color: #21554d; }
 .scan-cell[data-sign="negative"], .product-value[data-sign="negative"] { background: #d5eee9; color: #21554d; }
@@ -102,7 +109,9 @@
   pointer-events: none;
   transition: transform 260ms ease-in-out;
 }
+.filter-overlay[data-row-jump] { transition: none; }
 .scan-weight-badge { align-self: start; justify-self: start; margin: 2px; padding: 1px 2px; border-radius: 2px; background: #6137ba; color: white; font: 600 clamp(.48rem, .9vw, .66rem)/1 var(--mono); }
+.window-scan[data-padded] .scan-weight-badge { visibility: hidden; }
 .scan-weights { width: min(100%, 120px); border: 1px solid #ddd1ec; border-radius: 5px; }
 .window-scan[data-operation="relu"] .scan-weights { max-width: 52px; }
 .window-scan[data-operation="pooling"] .scan-output { max-width: 108px; }
@@ -141,7 +150,7 @@
   .scan-toolbar .step-button { padding-inline: 8px; }
   .scan-work { padding: 7px; gap: 6px; }
   .scan-product { justify-content: center; }
-  .window-scan[data-window="5"] .scan-figures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .window-scan:is([data-window="5"], [data-wide]) .scan-figures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .window-scan[data-window="5"] .scan-work { grid-template-columns: minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) {

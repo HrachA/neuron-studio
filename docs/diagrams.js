@@ -6,10 +6,14 @@ const StudioDiagrams = (() => {
     const { values, region } = block;
     const width = values[0].length;
     const scale = block.scale ?? Math.max(1, ...values.flat().map(Math.abs));
-    const wrapped = style === "vector" && width > 8;
-    square.style.setProperty("--columns", wrapped ? 8 : width);
+    const step = style === "vector" ? Math.ceil(width / 32) : 1;
+    const displayedWidth = Math.ceil(width / step);
+    const wrapped = style === "vector" && displayedWidth > 8;
+    square.style.setProperty("--columns", wrapped ? 8 : displayedWidth);
     if (wrapped) square.dataset.wrapped = "";
+    square.toggleAttribute("data-compact", style === "grid" && (values.length > 6 || width > 6));
     values.forEach((row, y) => row.forEach((value, x) => {
+      if (x % step !== 0) return;
       const cell = element("i", "miniature-cell");
       const proportion = Math.min(Math.abs(value) / scale, 1);
       cell.style.setProperty("--tint", (10 + proportion * 84) + "%");

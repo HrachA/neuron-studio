@@ -6,7 +6,7 @@ from pathlib import Path
 import streamlit as st
 
 
-assets = Path(__file__).parent / "dist"
+assets = Path(__file__).parent / "docs"
 page = (assets / "index.html").read_text(encoding="utf-8")
 stylesheet = (assets / "style.css").read_text(encoding="utf-8")
 page = page.replace('<link rel="stylesheet" href="style.css">', f"<style>{stylesheet}</style>")

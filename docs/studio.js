@@ -6,7 +6,7 @@ const stageList = $("stages");
 const exampleSelect = $("example");
 const layerControls = $("layer-controls");
 const matrices = $("matrices");
-const state = { model: "", stage: 0, input: null, settings: {}, kernels: new Map(),
+const state = { model: "", stage: 0, input: null, settings: {}, filterPresets: [], kernels: new Map(),
   channel: 0, time: 0, token: 0, row: 0, col: 0 };
 
 function element(tag, className, text) {
@@ -168,6 +168,7 @@ function mountWindowScan(detail, step) {
   const cols = output[0].length;
   const count = output.length * cols;
   let activeScan = detail.scan;
+  const kernelKey = () => cnnKernelKey(size, state.channel, activeScan.preset.id);
   const scan = createWindowScan(detail.scan, {
     select: (row, col) => layerPlayback.select(row * cols + col),
     pause() {
@@ -177,10 +178,18 @@ function mountWindowScan(detail, step) {
     edit(row, col, value) {
       const kernel = activeScan.kernel.map(values => values.slice());
       kernel[row][col] = value;
-      updateKernel(kernel, "Filter weight updated.");
+      state.kernels.set(kernelKey(), kernel);
+      refresh("Filter weight updated.");
     },
     reset() {
-      updateKernel(undefined, "Preset filter restored.");
+      state.kernels.delete(kernelKey());
+      refresh("Preset filter restored.");
+    },
+    preset(id) {
+      state.filterPresets[state.channel] = id;
+      const stages = refresh();
+      renderControls(stages[state.stage]);
+      announceOutput(activeScan.preset.label + " selected.");
     }
   });
 
@@ -196,13 +205,14 @@ function mountWindowScan(detail, step) {
     return stages;
   }
 
-  function updateKernel(kernel, message) {
-    const kernels = state.kernels.get(size) ?? [];
-    kernels[state.channel] = kernel;
-    if (kernels.some(Boolean)) state.kernels.set(size, kernels);
-    else state.kernels.delete(size);
+  function refresh(message) {
     const stages = draw(state.row * cols + state.col);
     StudioDiagrams.updateOverview(stageButtons, stages, state.model);
+    if (message) announceOutput(message);
+    return stages;
+  }
+
+  function announceOutput(message) {
     announce(message + " Current output value " + formatValue(activeScan.response) + ".");
   }
 

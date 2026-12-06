@@ -89,9 +89,12 @@ function createWindowScan(data, actions) {
       cell.type = "number";
       cell.step = "any";
       cell.inputMode = "decimal";
-      cell.value = weights[index];
+      cell.value = compactNumber(weights[index]);
       cell.setAttribute("aria-label", "Filter weight row " + (row + 1) + ", column " + (col + 1));
-      cell.addEventListener("focus", actions.pause);
+      cell.addEventListener("focus", () => {
+        actions.pause();
+        cell.value = weights[index];
+      });
       cell.addEventListener("input", () => {
         const value = cell.valueAsNumber;
         // Leave enough headroom for all convolution products, classifier sums, and logit differences.
@@ -105,7 +108,7 @@ function createWindowScan(data, actions) {
         actions.edit(row, col, value);
       });
       cell.addEventListener("blur", () => {
-        cell.value = weights[index];
+        cell.value = compactNumber(weights[index]);
         cell.removeAttribute("aria-invalid");
         weightError.hidden = true;
       });
@@ -158,6 +161,8 @@ function createWindowScan(data, actions) {
     if (pooling) work.append(selectionNote);
   }
   node.append(element("p", "scan-instruction", summary));
+  let presetSelect;
+  let presetDescription;
   if (convolution) {
     const sizing = element("div", "scan-sizing");
     const originalWidth = image[0].length - 2 * padding;
@@ -165,7 +170,21 @@ function createWindowScan(data, actions) {
     sizing.append(element("strong", "", "Feature map " + shape(output)),
       element("span", "", "⌊(" + originalWidth + " + 2 × " + padding + " − " + size +
         ") ÷ " + stride + "⌋ + 1 = " + featureWidth + " per side"));
-    node.append(sizing);
+    const presetControls = element("div", "scan-preset");
+    const presetLabel = element("label", "layer-control", "Filter preset");
+    presetSelect = element("select");
+    presetDescription = element("p", "scan-preset-description");
+    presetDescription.id = "filter-preset-description";
+    presetSelect.setAttribute("aria-describedby", presetDescription.id);
+    presetSelect.replaceChildren(...data.preset.options.map(([id, label]) => new Option(label, id)));
+    presetSelect.addEventListener("focus", actions.pause);
+    presetSelect.addEventListener("change", () => {
+      actions.pause();
+      actions.preset(presetSelect.value);
+    });
+    presetLabel.append(presetSelect);
+    presetControls.append(presetLabel, presetDescription);
+    node.append(sizing, presetControls);
   }
   node.append(boards, math);
 
@@ -185,12 +204,20 @@ function createWindowScan(data, actions) {
     source.setAttribute("aria-label", inputLabel + ", " + shape(image) + ". Window starts at row " +
       (sourceRow + 1) + ", column " + (sourceCol + 1) + ".");
 
-    frame.output.flat().forEach((value, index) => {
+    const outputValues = frame.output.flat();
+    const outputTexts = outputValues.map(value => formatValue(value));
+    const outputScale = convolution ? Math.max(1, ...outputValues.map(Math.abs)) : 1;
+    if (convolution) feature.style.setProperty("--output-digits", Math.max(3, ...outputTexts.map(text => text.length)));
+    outputValues.forEach((value, index) => {
       const button = outputCells[index];
       const revealed = index <= position;
-      const text = formatValue(value);
+      const text = outputTexts[index];
       button.textContent = revealed ? text : "·";
       button.dataset.sign = value < 0 ? "negative" : "positive";
+      if (convolution) {
+        button.style.setProperty("--strength", (8 + 60 * Math.abs(value) / outputScale) + "%");
+        button.title = revealed ? text : "";
+      }
       button.toggleAttribute("data-pending", !revealed);
       button.setAttribute("aria-label", "Output cell " + (Math.floor(index / width) + 1) +
         ", " + (index % width + 1) + (revealed ? ", value " + text : ", not yet calculated"));
@@ -198,10 +225,15 @@ function createWindowScan(data, actions) {
     });
 
     if (convolution) {
+      if (presetSelect.value !== frame.preset.id) presetSelect.value = frame.preset.id;
+      if (presetDescription.textContent !== frame.preset.description) {
+        presetDescription.textContent = frame.preset.description;
+      }
       weights = frame.kernel.flat();
       weights.forEach((weight, index) => {
         const cell = windowCells[index];
-        if (cell !== document.activeElement) cell.value = weight;
+        if (cell !== document.activeElement) cell.value = compactNumber(weight);
+        cell.title = String(weight);
         cell.dataset.sign = weight < 0 ? "negative" : "positive";
         badges[index].textContent = formatValue(weight);
       });

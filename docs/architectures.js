@@ -6,6 +6,10 @@ function compactNumber(value) {
   return Number(value.toFixed(3)).toString();
 }
 
+function cnnKernelKey(size, channel, preset) {
+  return [size, channel, preset].join(":");
+}
+
 const StudioModels = (() => {
   const relu = x => Math.max(0, x);
   const sigmoid = x => 1 / (1 + Math.exp(-x));
@@ -88,18 +92,31 @@ const StudioModels = (() => {
     transformer: ["Read the Transformer paper", "https://arxiv.org/abs/1706.03762"]
   };
 
-  const kernelLabels = ["Vertical edge", "Horizontal edge"];
+  const convolutionPresets = {
+    vertical: { label: "Vertical edge", description: "Compares pixels on the left and right to find vertical edges." },
+    horizontal: { label: "Horizontal edge", description: "Compares pixels above and below to find horizontal edges." },
+    blur: { label: "Blur", description: "Averages all the pixels in the window to smooth the image." },
+    sharpen: { label: "Sharpen", description: "Boosts the contrast between a pixel and its neighbors while preserving flat areas." },
+    edge: { label: "Edge detection", description: "Compares a pixel with its direct neighbors. Flat areas give zero." }
+  };
+  const presetOptions = Object.entries(convolutionPresets).map(([id, { label }]) => [id, label]);
   const cnnClasses = ["Vertical", "Horizontal"];
   const imageSize = 6;
   const poolWindow = 2;
   const filterSizes = [2, 3, 5];
 
-  function edgeKernels(size) {
-    const line = Array.from({ length: size }, (_, i) => Math.sign(i - (size - 1) / 2));
-    return [
-      Array.from({ length: size }, () => line),
-      line.map(weight => Array(size).fill(weight))
-    ];
+  function presetKernel(id, size) {
+    const middle = (size - 1) / 2;
+    const anchor = Math.floor(middle);
+    const neighbors = size === 2 ? 2 : 4;
+    return Array.from({ length: size }, (_, row) => Array.from({ length: size }, (_, col) => {
+      if (id === "vertical") return Math.sign(col - middle);
+      if (id === "horizontal") return Math.sign(row - middle);
+      if (id === "blur") return 1 / size ** 2;
+      const distance = Math.abs(row - anchor) + Math.abs(col - anchor);
+      if (distance === 0) return neighbors + (id === "sharpen" ? 1 : 0);
+      return distance === 1 ? -1 : 0;
+    }));
   }
 
   function image(rule) {
@@ -128,8 +145,9 @@ const StudioModels = (() => {
   function cnn(input, state) {
     const { filterSize = 3, convStride = 1, padding = 0, poolStride = 2 } = state.settings ?? {};
     const padded = zeroPad(input, padding);
-    const customKernels = state.kernels?.get(filterSize);
-    const kernels = edgeKernels(filterSize).map((preset, index) => customKernels?.[index] ?? preset);
+    const presets = ["vertical", "horizontal"].map((id, index) => state.filterPresets?.[index] ?? id);
+    const customKernels = presets.map((id, index) => state.kernels?.get(cnnKernelKey(filterSize, index, id)));
+    const kernels = presets.map((id, index) => customKernels[index] ?? presetKernel(id, filterSize));
     const convolved = kernels.map(kernel => {
       const weights = kernel.flat();
       return windows(padded, filterSize, convStride, window => dot(window, weights));
@@ -148,7 +166,9 @@ const StudioModels = (() => {
     const { channel } = state;
     const row = Math.min(state.row, convolved[channel].length - 1);
     const col = Math.min(state.col, convolved[channel][0].length - 1);
-    const name = kernelLabels[channel];
+    const mapLabels = presets.map(id => convolutionPresets[id].label);
+    const presetId = presets[channel];
+    const { label: name, description } = convolutionPresets[presetId];
     const kernel = kernels[channel];
     const kernelWeights = kernel.flat();
     const responseScale = Math.max(1, ...kernels.map(weights => {
@@ -160,7 +180,8 @@ const StudioModels = (() => {
       }
       return Math.max(positive, negative);
     }));
-    const filters = [control("channel", "Feature map", kernelLabels)];
+    const filters = [control("channel", "Feature map", mapLabels.map((label, index) =>
+      "Map " + (index + 1) + " · " + label))];
     const featureInput = matrix(name + " responses", convolved[channel], { scale: responseScale });
     const featureOutput = matrix(name + " activations", activated[channel], { scale: responseScale });
     const point = (label, values, r = row, c = col) =>
@@ -194,12 +215,11 @@ const StudioModels = (() => {
       view([{ ...featureOutput, region: [poolRow * poolStride, poolCol * poolStride, poolingSize] }],
         [point(name + " pooled", pooled[channel], poolRow, poolCol)],
         "Output cell " + coordinate(poolRow, poolCol) + "\nmax(" + poolPatch.flat().join(", ") + ") = " + poolResult, [], filters),
-      view([matrix("Vertical edge pooled", pooled[0], { scale: responseScale }),
-        matrix("Horizontal edge pooled", pooled[1], { scale: responseScale })],
-        [flat], "Read each map row by row. Put the " + mapLength + " vertical-edge values first, then the " +
-        mapLength + " horizontal-edge values."),
+      view(mapLabels.map((label, index) => matrix("Map " + (index + 1) + " · " + label, pooled[index],
+        { scale: responseScale })), [flat], "Read each map row by row. Put the " + mapLength +
+        " values from Map 1 first, then the " + mapLength + " values from Map 2."),
       view([flat], [scores], "For each class\nscore = Σ(weight × feature) + bias\n" +
-        "Each class adds responses from its corresponding filter and subtracts responses from the other.",
+        "The Vertical score adds features from Map 1 and subtracts those from Map 2. The Horizontal score reverses that calculation.",
         [matrix("Classifier weights", cnnWeights, { rows: cnnClasses, columns: featureNames, scale: 1 }),
           vector("Biases", bias, { columns: cnnClasses })]),
       view([scores], [vector("Class probabilities", probabilities, { columns: cnnClasses, scale: 1, percent: true })],
@@ -211,8 +231,11 @@ const StudioModels = (() => {
       (padding ? " over the input with " + padding + (padding === 1 ? " pixel" : " pixels") +
         " of zero padding on each side." : " across the original image.") +
       " Each feature-map cell is the sum of the pixel–weight products from one position.";
+    const anchorNote = filterSize === 2 && (presetId === "edge" || presetId === "sharpen") ?
+      " In the 2 × 2 window, the top-left pixel is the reference." : "";
     stages[1].scan = { kind: "convolution", image: padded, window: filterSize, stride: convStride,
-      padding, kernel, edited: Boolean(customKernels?.[channel]), products, output: convolved[channel], response };
+      padding, kernel, edited: Boolean(customKernels[channel]), products, output: convolved[channel], response,
+      preset: { id: presetId, label: name, description: description + anchorNote, options: presetOptions } };
     stages[2].scan = { kind: "relu", image: convolved[channel], window: 1, stride: 1,
       patch: [[convolved[channel][row][col]]], output: activated[channel], response: activated[channel][row][col] };
     stages[3].description = poolingSize === 1 ?
@@ -228,8 +251,8 @@ const StudioModels = (() => {
       const row = Math.floor(position / poolWidth);
       const col = position % poolWidth;
       return frame("Fill feature f" + (i + 1), "Copy row " + (row + 1) + ", column " + (col + 1) +
-        " from the " + kernelLabels[mapIndex].toLowerCase() + " map into this vector position.",
-        matrix(kernelLabels[mapIndex] + " map", pooled[mapIndex], { region: [row, col, 1] }),
+        " from Map " + (mapIndex + 1) + " into this vector position.",
+        matrix("Map " + (mapIndex + 1) + " · " + mapLabels[mapIndex], pooled[mapIndex], { region: [row, col, 1] }),
         { ...flat, region: [0, i, 1], reveal: i + 1 });
     });
     stages[5].trace = () => denseSteps(flat, scores, cnnWeights, bias);
@@ -487,7 +510,7 @@ const StudioModels = (() => {
       ],
       layers: [
         layer("Input", "The input is a 6 × 6 grayscale image. Each cell represents one pixel.", "The grid keeps neighboring pixels together so the network can look for local patterns."),
-        layer("Convolution", "Slide a filter across the image and add the products of the matching pixels and weights.", "Shared weights let the same filter detect an edge anywhere in the image. Each filter produces its own feature map.", references.convolution),
+        layer("Convolution", "Slide a filter across the image and add the products of the matching pixels and weights.", "Shared weights apply the same operation everywhere in the image. Each filter produces its own feature map.", references.convolution),
         layer("ReLU", "ReLU keeps positive responses and turns negative responses into zero.", "Nonlinearity lets later layers combine simpler features into more complex patterns."),
         layer("Max pooling", "Take the largest value in each window.", "Pooling makes the map smaller while retaining the strongest local response. Small shifts of a feature can still produce the same pooled value.", references.pooling),
         layer("Flatten", "Read each pooled feature map in row order and join the values into one vector.", "The dense classifier in this example expects a list of features, so each pooled position gets its own entry."),

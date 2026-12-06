@@ -70,6 +70,7 @@
 .node-label { line-height: 1.1; }
 
 .window-scan, .trace-player { padding: 11px 5px 5px; }
+.window-scan { container-type: inline-size; }
 .scan-toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .scan-toolbar .step-primary { min-width: 98px; }
 .scan-toolbar [aria-disabled="true"] { opacity: .46; cursor: default; }
@@ -77,6 +78,8 @@
 .scan-instruction { margin: 8px 0 11px; color: var(--muted); font-size: .86rem; }
 .scan-sizing { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; margin-bottom: 12px; padding: 6px 9px; color: #4f386d; background: #f1eafa; border: 1px solid #e7dcf3; border-radius: 6px; font-size: .84rem; }
 .scan-sizing span, .scan-origin { font: .77rem/1.4 var(--mono); }
+.scan-preset { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 6px 12px; margin-bottom: 12px; }
+.scan-preset-description { color: var(--muted); font-size: .83rem; }
 .scan-origin, .padding-key { margin-top: 4px; color: #625571; }
 .padding-key { display: flex; gap: 5px; align-items: center; font-size: .78rem; }
 .padding-key::before { content: ""; width: 10px; height: 10px; flex: none; border: 1px dashed #498579; border-radius: 2px; background: #dcf2ec; }
@@ -114,6 +117,7 @@
 .window-scan[data-padded] .scan-weight-badge { visibility: hidden; }
 .scan-weights { width: min(100%, 120px); border: 1px solid #ddd1ec; border-radius: 5px; }
 .window-scan[data-operation="convolution"] .scan-figures { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, .85fr); }
+.window-scan[data-operation="convolution"][data-wide] .scan-figures { grid-template-columns: minmax(0, 1fr) minmax(0, .85fr) minmax(0, 1.2fr); }
 .scan-weight-editor { width: min(100%, 210px); gap: 3px; padding: 3px; background: #f4eefb; }
 .scan-weight-editor input {
   display: block;
@@ -135,6 +139,17 @@
 .window-scan[data-operation="relu"] .scan-weights { max-width: 52px; }
 .window-scan[data-operation="pooling"] .scan-output { max-width: 108px; }
 .scan-output { width: min(100%, 150px); border: 1px solid #ddd1ec; border-radius: 5px; }
+.window-scan[data-operation="convolution"] .scan-output { width: min(100%, 240px); container-type: inline-size; }
+.window-scan[data-operation="convolution"] .scan-output-cell {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: clamp(.58rem, calc(155cqw / var(--columns) / var(--output-digits)), .9rem);
+}
+.window-scan[data-operation="convolution"] .scan-output-cell:not([data-pending], [aria-pressed="true"]) { background: color-mix(in srgb, #b99ce9 var(--strength), #faf8ff); }
+.window-scan[data-operation="convolution"] .scan-output-cell[data-sign="negative"]:not([data-pending], [aria-pressed="true"]) { background: color-mix(in srgb, #85c8b8 var(--strength), #f4fbf9); }
 .scan-output-cell:hover { border-color: #7c54ce; }
 .scan-output-cell[data-pending] { color: #756785; background: #f3eff6; }
 .scan-output-cell[aria-pressed="true"] { color: #fff; background: #663dc3; }
@@ -164,13 +179,19 @@
   .stage-button { min-height: 82px; }
   .stage-figure { height: 43px; }
 }
+@container (max-width: 640px) {
+  .window-scan[data-operation="convolution"][data-wide] .scan-figures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .window-scan[data-operation="convolution"][data-wide] .scan-figure:last-child { grid-column: 1 / -1; }
+}
 @media (max-width: 480px) {
+  .scan-preset { grid-template-columns: minmax(0, 1fr); }
   .scan-weight-badge { visibility: hidden; }
   .scan-toolbar .step-button { padding-inline: 8px; }
   .scan-work { padding: 7px; gap: 6px; }
   .scan-product { justify-content: center; }
   .window-scan:is([data-window="5"], [data-wide]) .scan-figures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .window-scan[data-operation="convolution"] .scan-figures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .window-scan[data-operation="convolution"] .scan-figures .scan-figure:last-child { grid-column: 1 / -1; }
   .window-scan[data-window="5"] .scan-work { grid-template-columns: minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) {

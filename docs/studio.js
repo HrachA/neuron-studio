@@ -7,7 +7,7 @@ const exampleSelect = $("example");
 const layerControls = $("layer-controls");
 const matrices = $("matrices");
 const state = { model: "", stage: 0, input: null, settings: {}, filterPresets: [], kernels: new Map(),
-  channel: 0, time: 0, token: 0, row: 0, col: 0 };
+  compareFilters: false, channel: 0, time: 0, token: 0, row: 0, col: 0 };
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -167,29 +167,34 @@ function mountWindowScan(detail, step) {
   const { output, kind, window: size } = detail.scan;
   const cols = output[0].length;
   const count = output.length * cols;
+  const compare = kind === "convolution" && state.compareFilters;
+  const channels = compare ? [0, 1] : [state.channel];
   let activeScan = detail.scan;
-  const kernelKey = () => cnnKernelKey(size, state.channel, activeScan.preset.id);
-  const scan = createWindowScan(detail.scan, {
+  const kernelKey = channel => cnnKernelKey(size, channel, activeScan.filters[channel].preset.id);
+  const scan = createWindowScan(detail.scan, channels, {
     select: (row, col) => layerPlayback.select(row * cols + col),
     pause() {
       networkPlayback?.pause();
       layerPlayback?.pause();
     },
-    edit(row, col, value) {
-      const kernel = activeScan.kernel.map(values => values.slice());
+    edit(channel, row, col, value) {
+      const kernel = activeScan.filters[channel].kernel.map(values => values.slice());
       kernel[row][col] = value;
-      state.kernels.set(kernelKey(), kernel);
-      refresh("Filter weight updated.");
+      state.kernels.set(kernelKey(channel), kernel);
+      refresh();
+      announceOutput("Filter weight updated.");
     },
-    reset() {
-      state.kernels.delete(kernelKey());
-      refresh("Preset filter restored.");
+    reset(channel) {
+      state.kernels.delete(kernelKey(channel));
+      refresh();
+      announceOutput("Preset filter restored.");
     },
-    preset(id) {
-      state.filterPresets[state.channel] = id;
+    preset(channel, id) {
+      state.filterPresets[channel] = id;
       const stages = refresh();
-      renderControls(stages[state.stage]);
-      announceOutput(activeScan.preset.label + " selected.");
+      if (!compare) renderControls(stages[state.stage]);
+      const name = activeScan.filters[channel].preset.label;
+      announceOutput((compare ? "Map " + (channel + 1) + ". " : "") + name + " selected.");
     }
   });
 
@@ -200,20 +205,24 @@ function mountWindowScan(detail, step) {
     const current = stages[state.stage];
     activeScan = current.scan;
     scan.update(activeScan, state.row, state.col);
-    $("layer-calculation").textContent = current.math;
+    $("layer-calculation").textContent = compare ?
+      activeScan.filters.map((filter, index) => "Map " + (index + 1) + " · " + filter.preset.label +
+        "\n" + filter.math).join("\n\n") : current.math;
     syncNetworkPosition(position);
     return stages;
   }
 
-  function refresh(message) {
+  function refresh() {
     const stages = draw(state.row * cols + state.col);
     StudioDiagrams.updateOverview(stageButtons, stages, state.model);
-    if (message) announceOutput(message);
     return stages;
   }
 
   function announceOutput(message) {
-    announce(message + " Current output value " + formatValue(activeScan.response) + ".");
+    const value = channel => formatValue(activeScan.filters[channel].response);
+    const response = compare ? "Map 1 value " + value(0) + ". Map 2 value " + value(1) :
+      "Value " + (kind === "convolution" ? value(state.channel) : formatValue(activeScan.response));
+    announce(message + " " + response + ".");
   }
 
   layerPlayback = createPlayback({
@@ -226,8 +235,7 @@ function mountWindowScan(detail, step) {
       (Math.floor(position / cols) + 1) + ", column " + (position % cols + 1),
     onFrame: draw,
     announceFrame() {
-      announce("Output cell " + (state.row + 1) + ", " + (state.col + 1) + ". Value " +
-        formatValue(activeScan.response) + ".");
+      announceOutput("Output cell " + (state.row + 1) + ", " + (state.col + 1) + ".");
     }
   });
   scan.node.prepend(layerPlayback.node);
@@ -313,9 +321,12 @@ function renderGroup(title, blocks, empty) {
   return group;
 }
 
-function renderControls({ controls, traceCursor }) {
+function renderControls({ controls, traceCursor, scan }) {
   const focused = document.activeElement?.id;
-  layerControls.replaceChildren(...controls.map(({ name, label, options }) => {
+  const convolution = scan?.kind === "convolution";
+  const compare = convolution && state.compareFilters;
+  const selects = compare ? [] : controls;
+  layerControls.replaceChildren(...selects.map(({ name, label, options }) => {
     const wrapper = element("label", "layer-control", label);
     const select = element("select");
     select.id = "control-" + name;
@@ -333,6 +344,19 @@ function renderControls({ controls, traceCursor }) {
     wrapper.append(select);
     return wrapper;
   }));
+  if (convolution) {
+    const button = element("button", "step-button compare-filters", "Compare filters");
+    button.id = "control-compare-filters";
+    button.type = "button";
+    button.setAttribute("aria-pressed", compare);
+    button.addEventListener("click", () => {
+      networkPlayback?.pause();
+      state.compareFilters = !compare;
+      render(state.row * scan.output[0].length + state.col);
+      announce(state.compareFilters ? "Comparing both filters." : "Showing one filter.");
+    });
+    layerControls.append(button);
+  }
   if (focused?.startsWith("control-")) $(focused)?.focus({ preventScroll: true });
 }
 
@@ -408,6 +432,7 @@ function render(step) {
   const stages = architecture.forward(state.input, state);
   const detail = stages[state.stage];
   const lesson = architecture.layers[state.stage];
+  $("inspection").toggleAttribute("data-compare-filters", detail.scan?.kind === "convolution" && state.compareFilters);
   StudioDiagrams.updateOverview(stageButtons, stages, state.model);
   renderControls(detail);
   $("values-title").textContent = lesson.name + " values";

@@ -166,12 +166,15 @@ select {
 .symbol-attention i:nth-child(2), .symbol-attention i:nth-child(3) { border-radius: 50%; opacity: .35; }
 
 .inspection { display: grid; grid-template-columns: minmax(0, 2fr) minmax(225px, 1fr); gap: 16px; padding: 16px 21px; align-items: start; }
+.inspection[data-compare-filters] { grid-template-columns: minmax(0, 1fr); }
 .values, .lesson { min-width: 0; border-radius: 9px; border: 1px solid var(--line); }
 .values-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px 14px; padding: 10px 13px; border-bottom: 1px solid var(--line); }
 .values-header h3 { font-size: 1.04rem; line-height: 1.2; }
+.layer-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .layer-controls:empty { display: none; }
 .layer-control { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .layer-control select { width: auto; min-height: 32px; font-size: .87rem; }
+.compare-filters[aria-pressed="true"] { border-color: #7952c8; background: #f1eafa; color: #4a279c; }
 #matrices { padding: 0 12px 12px; }
 .data { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
 .value-group { min-width: 0; padding: 11px 7px 4px; }

@@ -167,10 +167,7 @@ const StudioModels = (() => {
     const row = Math.min(state.row, convolved[channel].length - 1);
     const col = Math.min(state.col, convolved[channel][0].length - 1);
     const mapLabels = presets.map(id => convolutionPresets[id].label);
-    const presetId = presets[channel];
-    const { label: name, description } = convolutionPresets[presetId];
-    const kernel = kernels[channel];
-    const kernelWeights = kernel.flat();
+    const name = mapLabels[channel];
     const responseScale = Math.max(1, ...kernels.map(weights => {
       let positive = 0;
       let negative = 0;
@@ -190,8 +187,20 @@ const StudioModels = (() => {
     const sourceRow = row * convStride;
     const sourceCol = col * convStride;
     const pixelPatch = patch(padded, sourceRow, sourceCol, filterSize);
-    const products = pixelPatch.map((values, y) => values.map((pixel, x) => pixel * kernel[y][x]));
-    const response = convolved[channel][row][col];
+    const scans = kernels.map((kernel, index) => {
+      const id = presets[index];
+      const { label, description } = convolutionPresets[id];
+      const anchorNote = filterSize === 2 && (id === "edge" || id === "sharpen") ?
+        " In the 2 × 2 window, the top-left pixel is the reference." : "";
+      const products = pixelPatch.map((values, y) => values.map((pixel, x) => pixel * kernel[y][x]));
+      const output = convolved[index];
+      const response = output[row][col];
+      const weights = kernel.flat();
+      const terms = pixelPatch.flat().map((value, i) => product(value, weights[i]));
+      return { kernel, products, output, response, edited: Boolean(customKernels[index]),
+        math: "Output cell " + location + "\n" + equation(terms, response),
+        preset: { id, label, description: description + anchorNote, options: presetOptions } };
+    });
     const poolRow = Math.min(row, pooled[channel].length - 1);
     const poolCol = Math.min(col, poolWidth - 1);
     const poolPatch = patch(activated[channel], poolRow * poolStride, poolCol * poolStride, poolingSize);
@@ -207,8 +216,7 @@ const StudioModels = (() => {
       view([matrix(padding ? "Zero-padded pixels" : "Grayscale pixels", padded,
         { scale: 1, region: [sourceRow, sourceCol, filterSize] })],
         [point(name + " response", convolved[channel])],
-        "Output cell " + location + "\n" + equation(pixelPatch.flat().map((value, i) => product(value, kernelWeights[i])), response),
-        [matrix(name + " kernel", kernel, { scale: 1 })], filters),
+        scans[channel].math, [matrix(name + " kernel", kernels[channel], { scale: 1 })], filters),
       view([{ ...featureInput, region: [row, col, 1] }], [point(name + " activation", activated[channel])],
         "Output cell " + location + "\nmax(0, " + number(convolved[channel][row][col]) + ") = " +
         number(activated[channel][row][col]), [], filters),
@@ -231,11 +239,8 @@ const StudioModels = (() => {
       (padding ? " over the input with " + padding + (padding === 1 ? " pixel" : " pixels") +
         " of zero padding on each side." : " across the original image.") +
       " Each feature-map cell is the sum of the pixel–weight products from one position.";
-    const anchorNote = filterSize === 2 && (presetId === "edge" || presetId === "sharpen") ?
-      " In the 2 × 2 window, the top-left pixel is the reference." : "";
     stages[1].scan = { kind: "convolution", image: padded, window: filterSize, stride: convStride,
-      padding, kernel, edited: Boolean(customKernels[channel]), products, output: convolved[channel], response,
-      preset: { id: presetId, label: name, description: description + anchorNote, options: presetOptions } };
+      padding, output: convolved[channel], filters: scans };
     stages[2].scan = { kind: "relu", image: convolved[channel], window: 1, stride: 1,
       patch: [[convolved[channel][row][col]]], output: activated[channel], response: activated[channel][row][col] };
     stages[3].description = poolingSize === 1 ?

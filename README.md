@@ -8,6 +8,8 @@ Use **Network settings** to change the CNN’s filter size, convolution stride, 
 
 In **CNN → Convolution**, choose a **Filter preset** to compare Blur, Sharpen, Edge detection, and the directional edge filters. Switching presets pauses the animation at the current output cell and recalculates the feature map. You can edit any cell under **Filter weights** and use **Reset filter** to restore the selected preset.
 
+Turn on **Compare filters** to show both convolution filters and their feature maps side by side. Choose a preset for each map, then play, pause, or step through both with the same controls. Selecting a cell in either map moves both filters to that image patch.
+
 The [training playground](https://hracha.github.io/neuron-studio/training.html) lets you train a small network and watch its decision boundary change.
 
 GitHub Pages publishes the `docs/` folder from the `main` branch. Edit the site files in `docs/` and push to `main` to publish an update.

@@ -1,6 +1,6 @@
 "use strict";
 
-function createWindowScan(data, onSelect) {
+function createWindowScan(data, actions) {
   const { image, window: size, output, kernel, padding = 0, stride } = data;
   const convolution = data.kind === "convolution";
   const pooling = data.kind === "pooling";
@@ -73,28 +73,67 @@ function createWindowScan(data, onSelect) {
   if (convolution) inputFigure.append(origin);
   boards.append(inputFigure);
 
-  const windowGrid = grid("scan-weights", size);
-  const weights = kernel?.flat();
+  const windowGrid = grid(convolution ? "scan-weights scan-weight-editor" : "scan-weights", size);
+  const badges = [];
+  let weights = kernel?.flat();
+  const weightError = element("p", "scan-weight-error", "Enter a smaller finite number.");
+  weightError.setAttribute("role", "status");
+  weightError.hidden = true;
+  const resetFilter = element("button", "step-button reset-filter", "Reset filter");
   const windowCells = Array.from({ length: size ** 2 }, (_, index) => {
-    const cell = element("span", "scan-cell");
+    const cell = element(convolution ? "input" : "span", "scan-cell");
     windowGrid.append(cell);
     if (convolution) {
-      const weight = weights[index];
-      cell.textContent = formatValue(weight);
-      cell.dataset.sign = weight < 0 ? "negative" : "positive";
-      overlay.append(element("span", "scan-weight-badge", formatValue(weight)));
+      const row = Math.floor(index / size);
+      const col = index % size;
+      cell.type = "number";
+      cell.step = "any";
+      cell.inputMode = "decimal";
+      cell.value = weights[index];
+      cell.setAttribute("aria-label", "Filter weight row " + (row + 1) + ", column " + (col + 1));
+      cell.addEventListener("focus", actions.pause);
+      cell.addEventListener("input", () => {
+        const value = cell.valueAsNumber;
+        // Leave enough headroom for all convolution products, classifier sums, and logit differences.
+        const valid = Number.isFinite(value * 10000);
+        const showError = !valid && (cell.value !== "" || cell.validity.badInput);
+        if (showError) cell.setAttribute("aria-invalid", "true");
+        else cell.removeAttribute("aria-invalid");
+        weightError.hidden = !showError;
+        if (!valid || value === weights[index]) return;
+        actions.pause();
+        actions.edit(row, col, value);
+      });
+      cell.addEventListener("blur", () => {
+        cell.value = weights[index];
+        cell.removeAttribute("aria-invalid");
+        weightError.hidden = true;
+      });
+      const badge = element("span", "scan-weight-badge");
+      badges.push(badge);
+      overlay.append(badge);
     }
     return cell;
   });
-  boards.append(figure(convolution ? "Filter weights" : pooling ? "Window values" : "Current response",
-    size + " × " + size, windowGrid));
+  const windowFigure = figure(convolution ? "Filter weights" : pooling ? "Window values" : "Current response",
+    size + " × " + size, windowGrid);
+  if (convolution) {
+    resetFilter.type = "button";
+    resetFilter.addEventListener("click", () => {
+      if (resetFilter.getAttribute("aria-disabled") === "true") return;
+      actions.pause();
+      actions.reset();
+    });
+    windowFigure.append(element("p", "scan-weight-help", "Edit a weight to update this map."), weightError, resetFilter);
+  }
+  boards.append(windowFigure);
 
   const feature = grid("scan-output", output[0].length);
   const outputCells = output.flatMap((values, row) => values.map((_, col) => {
     const button = element("button", "scan-cell scan-output-cell");
     button.type = "button";
     button.dataset.cell = row + "-" + col;
-    button.addEventListener("click", () => onSelect(row, col));
+    button.addEventListener("click", () => actions.select(row, col));
     feature.append(button);
     return button;
   }));
@@ -146,7 +185,7 @@ function createWindowScan(data, onSelect) {
     source.setAttribute("aria-label", inputLabel + ", " + shape(image) + ". Window starts at row " +
       (sourceRow + 1) + ", column " + (sourceCol + 1) + ".");
 
-    output.flat().forEach((value, index) => {
+    frame.output.flat().forEach((value, index) => {
       const button = outputCells[index];
       const revealed = index <= position;
       const text = formatValue(value);
@@ -159,9 +198,17 @@ function createWindowScan(data, onSelect) {
     });
 
     if (convolution) {
+      weights = frame.kernel.flat();
+      weights.forEach((weight, index) => {
+        const cell = windowCells[index];
+        if (cell !== document.activeElement) cell.value = weight;
+        cell.dataset.sign = weight < 0 ? "negative" : "positive";
+        badges[index].textContent = formatValue(weight);
+      });
+      resetFilter.setAttribute("aria-disabled", !frame.edited);
       frame.products.forEach((values, y) => values.forEach((value, x) => {
         const pair = productCells[y * size + x];
-        pair.operands.textContent = image[sourceRow + y][sourceCol + x] + " × " + formatValue(kernel[y][x]);
+        pair.operands.textContent = image[sourceRow + y][sourceCol + x] + " × " + formatValue(frame.kernel[y][x]);
         pair.value.textContent = formatValue(value);
         pair.value.dataset.sign = value < 0 ? "negative" : "positive";
       }));

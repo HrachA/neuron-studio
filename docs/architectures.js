@@ -1,5 +1,11 @@
 "use strict";
 
+function compactNumber(value) {
+  const magnitude = Math.abs(value);
+  if (magnitude >= 10000 || (magnitude > 0 && magnitude < 0.001)) return value.toExponential(2);
+  return Number(value.toFixed(3)).toString();
+}
+
 const StudioModels = (() => {
   const relu = x => Math.max(0, x);
   const sigmoid = x => 1 / (1 + Math.exp(-x));
@@ -24,7 +30,7 @@ const StudioModels = (() => {
   const control = (name, label, options) => ({ name, label, options });
   const setting = (name, label, initial, options) => ({ name, label, initial, options });
   const coordinate = (row, col) => "(" + (row + 1) + ", " + (col + 1) + ")";
-  const number = value => Number(value.toFixed(3)).toString();
+  const number = compactNumber;
   const frame = (title, description, ...blocks) => ({ title, description, blocks });
   const equation = (terms, result) => terms.join(" + ") + " = " + number(result);
   const product = (a, b) => "(" + number(a) + " × " + number(b) + ")";
@@ -122,7 +128,8 @@ const StudioModels = (() => {
   function cnn(input, state) {
     const { filterSize = 3, convStride = 1, padding = 0, poolStride = 2 } = state.settings ?? {};
     const padded = zeroPad(input, padding);
-    const kernels = edgeKernels(filterSize);
+    const customKernels = state.kernels?.get(filterSize);
+    const kernels = edgeKernels(filterSize).map((preset, index) => customKernels?.[index] ?? preset);
     const convolved = kernels.map(kernel => {
       const weights = kernel.flat();
       return windows(padded, filterSize, convStride, window => dot(window, weights));
@@ -144,7 +151,15 @@ const StudioModels = (() => {
     const name = kernelLabels[channel];
     const kernel = kernels[channel];
     const kernelWeights = kernel.flat();
-    const responseScale = kernelWeights.filter(weight => weight > 0).length;
+    const responseScale = Math.max(1, ...kernels.map(weights => {
+      let positive = 0;
+      let negative = 0;
+      for (const weight of weights.flat()) {
+        positive += Math.max(0, weight);
+        negative += Math.max(0, -weight);
+      }
+      return Math.max(positive, negative);
+    }));
     const filters = [control("channel", "Feature map", kernelLabels)];
     const featureInput = matrix(name + " responses", convolved[channel], { scale: responseScale });
     const featureOutput = matrix(name + " activations", activated[channel], { scale: responseScale });
@@ -184,7 +199,7 @@ const StudioModels = (() => {
         [flat], "Read each map row by row. Put the " + mapLength + " vertical-edge values first, then the " +
         mapLength + " horizontal-edge values."),
       view([flat], [scores], "For each class\nscore = Σ(weight × feature) + bias\n" +
-        "Matching filters get +1 and opposing filters get −1. The number of weights follows the feature count.",
+        "Each class adds responses from its corresponding filter and subtracts responses from the other.",
         [matrix("Classifier weights", cnnWeights, { rows: cnnClasses, columns: featureNames, scale: 1 }),
           vector("Biases", bias, { columns: cnnClasses })]),
       view([scores], [vector("Class probabilities", probabilities, { columns: cnnClasses, scale: 1, percent: true })],
@@ -197,7 +212,7 @@ const StudioModels = (() => {
         " of zero padding on each side." : " across the original image.") +
       " Each feature-map cell is the sum of the pixel–weight products from one position.";
     stages[1].scan = { kind: "convolution", image: padded, window: filterSize, stride: convStride,
-      padding, kernel, products, output: convolved[channel], response };
+      padding, kernel, edited: Boolean(customKernels?.[channel]), products, output: convolved[channel], response };
     stages[2].scan = { kind: "relu", image: convolved[channel], window: 1, stride: 1,
       patch: [[convolved[channel][row][col]]], output: activated[channel], response: activated[channel][row][col] };
     stages[3].description = poolingSize === 1 ?

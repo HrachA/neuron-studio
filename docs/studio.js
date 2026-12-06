@@ -6,7 +6,8 @@ const stageList = $("stages");
 const exampleSelect = $("example");
 const layerControls = $("layer-controls");
 const matrices = $("matrices");
-const state = { model: "", stage: 0, input: null, settings: {}, channel: 0, time: 0, token: 0, row: 0, col: 0 };
+const state = { model: "", stage: 0, input: null, settings: {}, kernels: new Map(),
+  channel: 0, time: 0, token: 0, row: 0, col: 0 };
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -155,7 +156,7 @@ function announce(text) {
 }
 
 function formatValue(value, percent) {
-  if (!percent) return Number(value.toFixed(3)).toString().replace("-", "−");
+  if (!percent) return compactNumber(value).replaceAll("-", "−");
   const scaled = value * 100;
   if (scaled > 0 && scaled < 0.1) return "<0.1%";
   if (scaled < 100 && scaled > 99.9) return ">99.9%";
@@ -163,10 +164,48 @@ function formatValue(value, percent) {
 }
 
 function mountWindowScan(detail, step) {
-  const { output, kind } = detail.scan;
+  const { output, kind, window: size } = detail.scan;
   const cols = output[0].length;
   const count = output.length * cols;
-  const scan = createWindowScan(detail.scan, (row, col) => layerPlayback.select(row * cols + col));
+  let activeScan = detail.scan;
+  const scan = createWindowScan(detail.scan, {
+    select: (row, col) => layerPlayback.select(row * cols + col),
+    pause() {
+      networkPlayback?.pause();
+      layerPlayback?.pause();
+    },
+    edit(row, col, value) {
+      const kernel = activeScan.kernel.map(values => values.slice());
+      kernel[row][col] = value;
+      updateKernel(kernel, "Filter weight updated.");
+    },
+    reset() {
+      updateKernel(undefined, "Preset filter restored.");
+    }
+  });
+
+  function draw(position) {
+    state.row = Math.floor(position / cols);
+    state.col = position % cols;
+    const stages = StudioModels.cnn.forward(state.input, state);
+    const current = stages[state.stage];
+    activeScan = current.scan;
+    scan.update(activeScan, state.row, state.col);
+    $("layer-calculation").textContent = current.math;
+    syncNetworkPosition(position);
+    return stages;
+  }
+
+  function updateKernel(kernel, message) {
+    const kernels = state.kernels.get(size) ?? [];
+    kernels[state.channel] = kernel;
+    if (kernels.some(Boolean)) state.kernels.set(size, kernels);
+    else state.kernels.delete(size);
+    const stages = draw(state.row * cols + state.col);
+    StudioDiagrams.updateOverview(stageButtons, stages, state.model);
+    announce(message + " Current output value " + formatValue(activeScan.response) + ".");
+  }
+
   layerPlayback = createPlayback({
     count,
     unit: "cell",
@@ -175,17 +214,10 @@ function mountWindowScan(detail, step) {
     onInteract: () => networkPlayback?.pause(),
     describe: position => "Cell " + (position + 1) + " of " + count + " · row " +
       (Math.floor(position / cols) + 1) + ", column " + (position % cols + 1),
-    onFrame(position) {
-      state.row = Math.floor(position / cols);
-      state.col = position % cols;
-      const current = StudioModels.cnn.forward(state.input, state)[state.stage];
-      scan.update(current.scan, state.row, state.col);
-      $("layer-calculation").textContent = current.math;
-      syncNetworkPosition(position);
-    },
+    onFrame: draw,
     announceFrame() {
       announce("Output cell " + (state.row + 1) + ", " + (state.col + 1) + ". Value " +
-        formatValue(output[state.row][state.col]) + ".");
+        formatValue(activeScan.response) + ".");
     }
   });
   scan.node.prepend(layerPlayback.node);
